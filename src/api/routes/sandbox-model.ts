@@ -64,9 +64,9 @@ function rejectQuery(ctx: ApiCtx): boolean {
 }
 
 async function activeGateway(deps: ApiCtx["deps"]): Promise<ModelGatewayTransportConfig | undefined> {
-  const gateway = deps.modelGatewayTransport?.actorKey ? deps.modelGatewayTransport : undefined;
+  const gateway = await deps.modelRoutes.companyGateway();
   await gateway?.refresh?.();
-  return gateway;
+  return gateway?.actorKey ? gateway : undefined;
 }
 
 function gatewayTarget(gateway: ModelGatewayTransportConfig | undefined, modelId: string): string | undefined {

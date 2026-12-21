@@ -711,7 +711,8 @@ test("passive capture binds tenant in onError, bounds batch size safely, separat
 
   const errorTenants: Array<string | undefined> = [];
   const prompts: string[] = [];
-  let poisonMode: "undef" | "account400" | "account402" | "terminal" | "500" = "undef";
+  let poisonMode: "undef" | "account400" | "account402" | "budget" | "terminal" | "500" = "undef";
+  let now = 10_000;
   const agent: ModelUtilities = {
     oneShot: async (_sys, prompt) => {
       prompts.push(prompt);
@@ -723,6 +724,13 @@ test("passive capture binds tenant in onError, bounds batch size safely, separat
           providerError: { status: 400, type: "invalid_request_error", body },
         });
       }
+      if (poisonMode === "budget")
+        throw new ProviderTurnError("budget exceeded", {
+          code: "model_budget",
+          retryable: false,
+          status: 400,
+          raw: "",
+        });
       if (poisonMode === "account402")
         throw new ProviderTurnError("billing exhausted", {
           code: "account",
@@ -752,7 +760,7 @@ test("passive capture binds tenant in onError, bounds batch size safely, separat
     directory,
     leaderLease: createNoopLeaderLease(),
     quietMs: 5_000,
-    now: () => 10_000,
+    now: () => now,
     onError: () => errorTenants.push(boundTenant()),
   });
 
@@ -773,6 +781,19 @@ test("passive capture binds tenant in onError, bounds batch size safely, separat
       assert.equal((await surfaceCache.readMessages("C_EMPTY"))[0]!.memoryClaimed, undefined);
     });
   }
+
+  poisonMode = "budget";
+  const beforeBudget = { errors: errorTenants.length, prompts: prompts.length };
+  await capture.tick();
+  await capture.tick();
+  assert.equal(errorTenants.length, beforeBudget.errors + 1);
+  const budgetPrompts = prompts.length;
+  await capture.tick();
+  assert.equal(prompts.length, budgetPrompts);
+  await withTenant(testTenant.id, async () => {
+    assert.equal((await surfaceCache.readMessages("C_POISON"))[0]!.memoryClaimed, undefined);
+  });
+  now += 60 * 60 * 1000;
 
   poisonMode = "terminal";
   await capture.tick();

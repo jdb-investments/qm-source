@@ -358,8 +358,6 @@ export function createAgent(opts?: AgentOptions): Agent {
   const servable = routes.servable;
   const sessionRoute = routes.session;
   const utilityRoute = (modelId?: string) => routes.utility(modelId, currentModelRequestContext().personalKeys);
-  const builtInUtilityRoute = (modelId: string) =>
-    routes.builtInUtility(modelId, currentModelRequestContext().personalKeys);
   const fallbackRoute = routes.fallback;
   const tempDirPrefix = opts?.tempDirPrefix ?? "pi";
   const captureRequests = opts?.captureRequests ?? true;
@@ -1257,9 +1255,7 @@ export function createAgent(opts?: AgentOptions): Agent {
 
     async generateTitle(transcript: string): Promise<string | undefined> {
       if (!transcript.trim()) return undefined;
-      const route =
-        (await (opts?.titleModelId ? utilityRoute(opts.titleModelId) : builtInUtilityRoute(TITLE_MODEL_ID))) ??
-        (await utilityRoute());
+      const route = (await utilityRoute(opts?.titleModelId ?? TITLE_MODEL_ID)) ?? (await utilityRoute());
       if (!route) return undefined;
       const out = await oneShot(
         "pi-title",
@@ -1273,7 +1269,7 @@ export function createAgent(opts?: AgentOptions): Agent {
     },
 
     async suggestNextPrompt(systemPrompt: string, input: string): Promise<string | undefined> {
-      const route = await builtInUtilityRoute(NEXT_PROMPT_MODEL_ID);
+      const route = await utilityRoute(NEXT_PROMPT_MODEL_ID);
       if (!route) return undefined;
       const runtime = await buildModelRuntime(route.keys, route.gateway, "next_prompt");
       const reply = await runtime.completeSimple(
