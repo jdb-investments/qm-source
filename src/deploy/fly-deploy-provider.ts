@@ -148,8 +148,16 @@ function createFlyMachinesApi(opts: { token: string; fetchImpl?: typeof fetch })
     if (!r.ok) throw failure(`read app ${appName}`, r);
     return parse<FlyApp>(`read app ${appName}`, r);
   };
+  // The Machines API returns a personal organization's slug as the slugified
+  // display name, while FLY_ORG and flyctl use the stable "personal" alias.
+  const orgSlugMatches = (configured: string, reported: string | undefined): boolean =>
+    reported === configured || (configured === "personal" && Boolean(reported));
   const assertOwned = (appName: string, orgSlug: string, found: FlyApp): void => {
-    if (found.name !== appName || found.organization?.slug !== orgSlug || found.network !== appName) {
+    if (
+      found.name !== appName ||
+      !orgSlugMatches(orgSlug, found.organization?.slug) ||
+      found.network !== appName
+    ) {
       throw new Error(
         `fly app ${appName} already exists but is not the isolated app owned by this deployment; choose another FLY_DEPLOY_APP_PREFIX`,
       );
@@ -225,7 +233,10 @@ function createFlyMachinesApi(opts: { token: string; fetchImpl?: typeof fetch })
         if (
           ips.some(
             ({ network }) =>
-              !network?.name || network.name === "default" || network.name === appName || network.org_slug !== orgSlug,
+              !network?.name ||
+              network.name === "default" ||
+              network.name === appName ||
+              !orgSlugMatches(orgSlug, network.org_slug),
           )
         ) {
           throw new Error(`Fly shared app ${appName} requires ingress on a separate private network in ${orgSlug}`);
