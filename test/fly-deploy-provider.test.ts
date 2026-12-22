@@ -42,6 +42,7 @@ interface FakeFlyOptions {
   rereadAppStatus?: number;
   ips?: string[];
   ingressNetwork?: string;
+  ingressOrg?: string;
   networkPolicies?: unknown[];
   deleteAppStatus?: number;
   existingMachines?: string[];
@@ -100,7 +101,10 @@ function fakeFly(opts: FakeFlyOptions = {}) {
     }
     if (segments[3] === "ip_assignments" && method === "GET")
       return json(200, {
-        ips: ips.map((ip) => ({ ip, network: { name: opts.ingressNetwork ?? "trusted-ingress", org_slug: ORG } })),
+        ips: ips.map((ip) => ({
+          ip,
+          network: { name: opts.ingressNetwork ?? "trusted-ingress", org_slug: opts.ingressOrg ?? ORG },
+        })),
       });
     if (segments[3] === "network_policies" && method === "GET")
       return json(
@@ -324,6 +328,26 @@ test("apply: a name conflict is reused only when its organization and isolated n
     );
     assert.ok(!calls.some((c) => c.path.endsWith("/machines")));
   }
+});
+
+test("apply: accepts the Machines API display-name slug for the personal org alias", async () => {
+  const existingApp = { ...OWNED_APP, organization: { slug: "operations-jdbic" } };
+  const { fetchImpl, calls } = fakeFly({ existingApp });
+  const endpoint = await provider(fetchImpl, { org: "personal" }).apply(
+    publishedApp(ID),
+    version(snapshot({ "index.html": "hi" })),
+  );
+  assert.deepEqual(endpoint, { host: `${APP}.flycast`, port: 8080 });
+  assert.ok(!calls.some((call) => call.method === "POST" && call.path === "/v1/apps"));
+
+  const missingOrg = fakeFly({ existingApp: { ...OWNED_APP, organization: { slug: "" } } });
+  await assert.rejects(
+    provider(missingOrg.fetchImpl, { org: "personal" }).apply(
+      publishedApp(ID),
+      version(snapshot({ "index.html": "hi" })),
+    ),
+    /not the isolated app owned by this deployment/,
+  );
 });
 
 test("apply: a rejected app creation still surfaces", async () => {
@@ -796,6 +820,21 @@ test("private transport is restored when resolving a persisted endpoint", async 
   assert.equal(endpoint.socksProxyPort, 18096);
   assert.deepEqual(await deploy.resolveEndpoint!({ ...d, endpoint }, version(snapshot({}))), endpoint);
   assert.equal(connections, 2);
+});
+
+test("shared publishing accepts the Machines API display-name slug for the personal org alias", async () => {
+  const fake = fakeFly({
+    existingApp: { name: "company-app", network: "company-app", organization: { slug: "operations-jdbic" } },
+    ips: ["fdaa:1:2:3::1"],
+    ingressOrg: "operations-jdbic",
+  });
+  const deploy = provider(fake.fetchImpl, {
+    org: "personal",
+    sharedAppName: "company-app",
+    portStore: testMap<string>(),
+    dataVolumeSizeGb: 1,
+  });
+  await deploy.apply(publishedApp(ID), version(snapshot({ "index.html": "hi" })));
 });
 
 test("shared publishing rejects missing or permissive ingress isolation before creating resources", async () => {
