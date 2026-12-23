@@ -8,6 +8,7 @@ import type { TeamStore } from "../teams/teams.ts";
 import type { CronScriptTrial } from "../cron/script.ts";
 import type { ExternalSlackPolicies } from "../resolution/external-slack.ts";
 import type { Mailer } from "../../plugins/chassis/src/resend.ts";
+import type { AppAudience } from "../deploy/app-access.ts";
 import type { AppInvitation } from "../deploy/email-access.ts";
 import type { SeededApp } from "../deploy/seeded-apps.ts";
 import type { AdmittedWork } from "../util/admitted-work.ts";
@@ -148,6 +149,7 @@ export interface AppView {
   thumbnailAt?: number;
   connectors?: string[];
   public: boolean;
+  audience?: AppAudience;
   lastAccessAt?: number;
   createdAt?: number;
   updatedAt?: number;
@@ -815,6 +817,16 @@ export interface App {
   listApps(): Promise<PublishedApp[]>;
   getApp(idOrName: string): Promise<PublishedApp | null>;
   listAppsForViewer(tenant: Tenant, viewer: AppGitCaller, git?: AppGitUrlOptions): Promise<ViewerApp[]>;
+  appAudiences(
+    tenant: Tenant,
+    apps: readonly {
+      id: string;
+      ownerScopeId: ScopeId;
+      createdBy: string;
+      createdInScope?: ScopeId;
+      public?: boolean;
+    }[],
+  ): Promise<Map<string, AppAudience>>;
   effectiveAppPermission(d: PublishedApp, principalId: string): Promise<Permission | null>;
   appGitPermissionFor(
     idOrName: string,

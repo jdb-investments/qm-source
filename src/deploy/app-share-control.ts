@@ -29,14 +29,15 @@ export const SHARE_JS = String.raw`
   };
   const showAccess = (next) => {
     if (!next || !accessIcons[next.level]) return;
+    const label = next.audience && next.audience.label ? next.audience.label : next.label;
     accessBtn.hidden = false;
     accessBtn.dataset.level = next.level;
     accessBtn.disabled = !next.canEdit;
     accessBtn.title = next.detail + (next.canEdit ? ". Click to change who can open it." : "");
-    accessBtn.setAttribute("aria-label", "Access: " + next.label + ". " + next.detail + (next.canEdit ? ". Change access" : ""));
+    accessBtn.setAttribute("aria-label", "Access: " + label + ". " + next.detail + (next.canEdit ? ". Change access" : ""));
     accessBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + accessIcons[next.level] + "</svg>";
     const text = document.createElement("span");
-    text.textContent = next.label;
+    text.textContent = label;
     accessBtn.append(text);
   };
   const shareUrl = portal + "/app-share?slug=" + encodeURIComponent(slug);

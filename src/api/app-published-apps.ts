@@ -18,6 +18,8 @@ import type { App, AppDeps, AppGitCaller, AppGitUrl, AppGitUrlOptions, ViewerApp
 import { appView } from "./app-types.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 import { appSubdomainUrlOf, type PublishedApp } from "../deploy/deploy-store.ts";
+import { appAudience } from "../deploy/app-access.ts";
+import { deployRef, encodeRef } from "../acl/resource-ref.ts";
 import { parseScopeId, personalScope } from "../types.ts";
 
 export function createAppMethods(
@@ -34,6 +36,7 @@ export function createAppMethods(
   | "appGrantees"
   | "appUrl"
   | "listAppsForViewer"
+  | "appAudiences"
   | "effectiveAppPermission"
   | "appGitPermissionFor"
   | "appGitPermissionsFor"
@@ -234,6 +237,18 @@ export function createAppMethods(
               return { ...appView(d), permission, ...(webUrl ? { webUrl } : {}), ...(gitUrl ? { gitUrl } : {}) };
             })(),
           ];
+        }),
+      );
+    },
+    async appAudiences(tenant, apps) {
+      if (!apps.length) return new Map();
+      const grants = await h.appGrants(tenant, apps);
+      const byResource = Map.groupBy(grants, (grant) => `${grant.ownerScopeId}\n${grant.ref}`);
+      return new Map(
+        apps.map((d) => {
+          const key = `${d.ownerScopeId}\n${encodeRef(deployRef(d.id))}`;
+          const grantees = (byResource.get(key) ?? []).map((grant) => ({ scope: grant.granteeScopeId }));
+          return [d.id, appAudience({ ownerScopeId: d.ownerScopeId, public: d.public === true, grantees })];
         }),
       );
     },

@@ -25,7 +25,7 @@ import { personalScope, scopeId, type Permission, parseScopeId } from "../../typ
 import { tenantOf, withInternalAudience, type ApiCtx, type BaseCtx, type Route } from "./route.ts";
 import { CONFIG_DEFAULTS } from "../../config.ts";
 import { verifyDeployGitAccess, viewerIdentityKey } from "../../deploy/access-token.ts";
-import { appAccess } from "../../deploy/app-access.ts";
+import { appAccess, type AppAccess } from "../../deploy/app-access.ts";
 import { APP_SHELL_PATH_PREFIX, appShellHtml } from "../../deploy/app-shell.ts";
 import type { AppViewAuthMode } from "../../deploy/page-views.ts";
 import { principalDestination } from "../../reach/reach.ts";
@@ -76,11 +76,76 @@ function isDeployInput(b: unknown): b is DeployInput {
   );
 }
 
+function shellOrgName(deps: BaseCtx["deps"]): string | undefined {
+  return (deps.config?.getBranding?.(orgScope(deps)) ?? deps.brandingDefault)?.orgName;
+}
+
+async function shellAccess(
+  ctx: BaseCtx,
+  publishedApp: PublishedApp,
+  canEdit: boolean,
+  isPublic: boolean,
+  grantees?: ReadonlyArray<{ scope: string }>,
+): Promise<AppAccess> {
+  const shared = grantees ?? (await ctx.app.appGrantees(publishedApp.id));
+  return appAccess({
+    ownerScopeId: publishedApp.ownerScopeId,
+    public: isPublic,
+    grantees: shared,
+    canEdit,
+    orgName: shellOrgName(ctx.deps),
+  });
+}
+
+async function shellVersionPayload(
+  ctx: BaseCtx,
+  publishedApp: PublishedApp,
+  canManage: boolean,
+  isPublic: boolean,
+): Promise<object> {
+  const [draft, grantees] = await Promise.all([
+    ctx.app.appLiveEdit(publishedApp.id).then((edit) => edit?.draft),
+    ctx.app.appGrantees(publishedApp.id),
+  ]);
+  return {
+    ...servedBy(publishedApp, draft),
+    access: await shellAccess(ctx, publishedApp, canManage, isPublic, grantees),
+  };
+}
+
+async function serveShellDocument(
+  ctx: BaseCtx,
+  opts: {
+    slug: string;
+    name: string;
+    portalUrl: string;
+    base?: string;
+    path: string;
+    publishedApp: PublishedApp;
+    canManage: boolean;
+    isPublic: boolean;
+  },
+): Promise<void> {
+  const access = await shellAccess(ctx, opts.publishedApp, opts.canManage, opts.isPublic);
+  ctx.res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+  ctx.res.end(
+    appShellHtml({
+      slug: opts.slug,
+      name: opts.name,
+      portalUrl: opts.portalUrl,
+      path: opts.path,
+      ...(opts.base ? { base: opts.base } : {}),
+      access,
+    }),
+  );
+}
+
 async function proxyApp(ctx: BaseCtx): Promise<void> {
   const { req, res, app, deps, auth, url, pathname, method } = ctx;
   const rest = pathname.slice("/d/".length);
   const slash = rest.indexOf("/");
-  const id = decodeURIComponent(slash === -1 ? rest : rest.slice(0, slash));
+  const appSegment = slash === -1 ? rest : rest.slice(0, slash);
+  const id = decodeURIComponent(appSegment);
   const subPath = slash === -1 ? "/" : rest.slice(slash);
   const principal = (req.headers["x-as-principal"] as string) ?? "";
   if (
@@ -121,6 +186,43 @@ async function proxyApp(ctx: BaseCtx): Promise<void> {
       });
       res.end();
       return;
+    }
+  }
+  const bareApp = url.searchParams.get("__qm_no_shell") === "1";
+  url.searchParams.delete("__qm_no_shell");
+  const isTopDocument = method === "GET" && String(req.headers["sec-fetch-dest"] ?? "") === "document";
+  const isShellRequest = subPath.startsWith(APP_SHELL_PATH_PREFIX);
+  const portalUrl = deps.portalUrl ?? deps.deployAppsLoginUrl ?? deps.publicUrl;
+  if (
+    method === "GET" &&
+    !deps.deployAppsDomain &&
+    principal &&
+    (isShellRequest || (!bareApp && isTopDocument && portalUrl))
+  ) {
+    const publishedApp = await app.getApp(id).catch(swallowAs("apps: load app", null));
+    const canManage = publishedApp ? await app.canManageApp(publishedApp.id, { actorId: principal }) : false;
+    if (publishedApp && canManage) {
+      const isPublic =
+        isPublicApp(publishedApp) && (await externalAppSharingAllowed(deps.featureFlags, publishedApp.ownerScopeId));
+      if (isShellRequest) {
+        if (subPath === `${APP_SHELL_PATH_PREFIX}version`) {
+          sendJson(res, 200, await shellVersionPayload(ctx, publishedApp, canManage, isPublic));
+        } else sendJson(res, 404, { error: "not_found" });
+        return;
+      }
+      if (portalUrl) {
+        await serveShellDocument(ctx, {
+          slug: publishedApp.name ?? id,
+          name: publishedApp.displayName ?? publishedApp.name ?? id,
+          portalUrl,
+          base: `/d/${appSegment}/`,
+          path: subPath + url.search,
+          publishedApp,
+          canManage,
+          isPublic,
+        });
+        return;
+      }
     }
   }
   const reach = await app.reachApp(id, principal);
@@ -969,30 +1071,23 @@ export async function proxyAppSubdomain(ctx: BaseCtx): Promise<boolean> {
     }
     if (isShellRequest) {
       if (pathname === "/__claw__/version" && publishedApp) {
-        const [draft, grantees] = await Promise.all([
-          app.appLiveEdit(publishedApp.id).then((edit) => edit?.draft),
-          app.appGrantees(publishedApp.id),
-        ]);
-        const orgName = (deps.config.getBranding(orgScope(deps)) ?? deps.brandingDefault)?.orgName;
-        const { ownerScopeId } = publishedApp;
-        sendJson(res, 200, {
-          ...servedBy(publishedApp, draft),
-          access: appAccess({ ownerScopeId, public: isPublic, grantees, canEdit: canManage, orgName }),
-        });
+        sendJson(res, 200, await shellVersionPayload(ctx, publishedApp, canManage, isPublic));
       } else sendJson(res, 404, { error: "not_found" });
       return true;
     }
-    recordPageView("signed_in");
-    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-    res.end(
-      appShellHtml({
+    if (publishedApp) {
+      recordPageView("signed_in");
+      await serveShellDocument(ctx, {
         slug,
-        name: publishedApp?.displayName ?? slug,
+        name: publishedApp.displayName ?? slug,
         portalUrl: loginUrl,
         path: safePathname + url.search,
-      }),
-    );
-    return true;
+        publishedApp,
+        canManage,
+        isPublic,
+      });
+      return true;
+    }
   }
   const viewer = sub ?? "";
   const reach =
@@ -1396,7 +1491,11 @@ async function listApps(ctx: ApiCtx): Promise<void> {
   );
   const admin =
     visible.some((d) => d.permission !== "write") && (await asOrgAdmin(app, capability ?? { actorId: principalId }));
-  const rows = visible.map((d) => ({ ...d, canShare: d.permission === "write" || admin }));
+  const audiences = typeof app.appAudiences === "function" ? await app.appAudiences(tenantOf(ctx), visible) : new Map();
+  const rows = visible.map((d) => {
+    const audience = audiences.get(d.id);
+    return { ...d, canShare: d.permission === "write" || admin, ...(audience ? { audience } : {}) };
+  });
   return sendJson(res, 200, { apps: await withViewerContext(ctx, rows) });
 }
 
@@ -1497,7 +1596,12 @@ async function sendAppDetail(
 ): Promise<void> {
   const { app, res } = ctx;
   const secret = ctx.deps.signingSecret;
-  const [view] = await withViewerContext(ctx, [{ ...appView(stored), canShare: manage }]);
+  const audiences =
+    typeof app.appAudiences === "function" ? await app.appAudiences(tenantOf(ctx), [stored]) : new Map();
+  const audience = audiences.get(stored.id);
+  const [view] = await withViewerContext(ctx, [
+    { ...appView(stored), canShare: manage, ...(audience ? { audience } : {}) },
+  ]);
   const draft = permission === "write" || manage ? (await app.appLiveEdit(stored.id))?.draft : null;
   const webUrl = app.appUrl(stored);
   const publishedApp = {

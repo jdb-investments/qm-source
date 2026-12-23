@@ -7,11 +7,20 @@ import {
 } from "../../plugins/chassis/src/app-access.ts";
 import { parseScopeId, type ScopeKind } from "../types.ts";
 
+type AppAudienceLevel = "private" | "workspace" | "shared" | "org" | "public";
+
+export type AppAudience = {
+  level: AppAudienceLevel;
+  label: string;
+  count?: number;
+};
+
 export type AppAccess = {
   level: GeneralAccess;
   label: string;
   detail: string;
   canEdit: boolean;
+  audience: AppAudience;
 };
 
 const NOUNS: Record<ScopeKind, [one: string, many: string]> = {
@@ -23,6 +32,27 @@ const NOUNS: Record<ScopeKind, [one: string, many: string]> = {
   persona: ["persona", "personas"],
 };
 
+export function appAudience(opts: {
+  ownerScopeId: string;
+  public: boolean;
+  grantees: ReadonlyArray<{ scope: string }>;
+}): AppAudience {
+  if (opts.public) return { level: "public", label: "Public" };
+  const ownerKind = parseScopeId(opts.ownerScopeId).kind;
+  const grantKinds = opts.grantees
+    .map((g) => parseScopeId(g.scope).kind)
+    .filter((kind): kind is ScopeKind => kind !== null);
+  if (ownerKind === "org" || grantKinds.includes("org")) return { level: "org", label: "Org" };
+  const people = grantKinds.filter((kind) => kind === "personal").length;
+  if (people > 0) {
+    return { level: "shared", label: `Shared with ${people} ${people === 1 ? "person" : "people"}`, count: people };
+  }
+  if ((ownerKind && ownerKind !== "personal") || grantKinds.some((kind) => kind !== "personal")) {
+    return { level: "workspace", label: "Workspace" };
+  }
+  return { level: "private", label: "Private" };
+}
+
 export function appAccess(opts: {
   ownerScopeId: string;
   public: boolean;
@@ -31,10 +61,17 @@ export function appAccess(opts: {
   orgName?: string | undefined;
 }): AppAccess {
   const { canEdit } = opts;
+  const audience = appAudience(opts);
   const general = generalAccessOf({ ...opts, owners: [opts.ownerScopeId] });
-  if (general === "public") return { level: "public", label: "Public", detail: PUBLIC_ACCESS_NOTE, canEdit };
+  if (general === "public") return { level: "public", label: "Public", detail: PUBLIC_ACCESS_NOTE, canEdit, audience };
   if (general === "org") {
-    return { level: "org", label: orgDisplayName(opts.orgName), detail: orgAccessNote(opts.orgName), canEdit };
+    return {
+      level: "org",
+      label: orgDisplayName(opts.orgName),
+      detail: orgAccessNote(opts.orgName),
+      canEdit,
+      audience,
+    };
   }
   const owner = parseScopeId(opts.ownerScopeId).kind === "personal" ? [] : [opts.ownerScopeId];
   const kinds = [...new Set([...owner, ...opts.grantees.map((g) => g.scope)])].flatMap(
@@ -46,6 +83,7 @@ export function appAccess(opts: {
       label: "Restricted",
       detail: canEdit ? "Only you can open" : "Only the owner can open",
       canEdit,
+      audience,
     };
   const counts = new Map<ScopeKind, number>();
   for (const kind of kinds) counts.set(kind, (counts.get(kind) ?? 0) + 1);
@@ -61,5 +99,6 @@ export function appAccess(opts: {
     label,
     detail: `Shared with ${new Intl.ListFormat("en", { type: "conjunction" }).format(words)}`,
     canEdit,
+    audience,
   };
 }

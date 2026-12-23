@@ -4,12 +4,14 @@ import {
   appAfterRestore,
   appActionView,
   appArchiveUndoAvailable,
+  appAudience,
   appCanManage,
   appContextScope,
   appInScope,
   appListAfterRestoreRefresh,
   appListRefreshCanRedraw,
   appLatestAt,
+  appPublishFailure,
   appSlug,
   appTab,
   appTabEmptyMessage,
@@ -154,6 +156,17 @@ test("last deployed uses the applied version instead of a pending version", () =
     ],
   });
   assert.equal(appLatestAt(d), 200);
+});
+
+test("audience labels distinguish private, workspace, shared, org and public apps", () => {
+  assert.equal(appAudience(publishedApp({})).label, "Private");
+  assert.equal(appAudience(publishedApp({ ownerScopeId: "channel:C1" })).label, "Workspace");
+  assert.equal(appAudience(publishedApp({ public: true })).label, "Public");
+  assert.equal(appAudience(publishedApp({ ownerScopeId: "org:acme" })).label, "Org");
+  const shared = publishedApp({ audience: { level: "shared", label: "Shared with 2 people", count: 2 } });
+  assert.deepEqual(appAudience(shared), { level: "shared", label: "Shared with 2 people", count: 2 });
+  assert.equal(appPublishFailure(publishedApp({ savedEdits: { publishFailure: "build failed" } })), "build failed");
+  assert.equal(appPublishFailure(publishedApp({ savedEdits: {} })), undefined);
 });
 
 test("list filtering composes tab, context, search, and newest-first sorting", () => {

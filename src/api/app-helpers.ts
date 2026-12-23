@@ -1558,6 +1558,7 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     belongsToScopes,
     canReadScopes,
     appPermissions,
+    appGrants,
     refreshSurfaceDirectory,
     ownedSignalRun,
     resolveSteeredSignal,

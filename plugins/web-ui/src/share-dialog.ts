@@ -692,6 +692,6 @@ export async function openShare(
 }
 
 export const shareButton = (target: Shareable, hooks?: Parameters<typeof openShare>[1]): TemplateResult =>
-  html`<button class="btn" type="button" @click=${() => void openShare(target, hooks)}>
+  html`<button class="btn app-share" type="button" @click=${() => void openShare(target, hooks)}>
     ${icon(Share2, 15)}<span>Share</span>
   </button>`;

@@ -1,4 +1,5 @@
 import { SHARE_BUTTON, SHARE_CSS, SHARE_JS, shareMarkup } from "./app-share-control.ts";
+import type { AppAccess } from "./app-access.ts";
 
 export const APP_SHELL_PATH_PREFIX = "/__claw__/";
 
@@ -6,10 +7,35 @@ function escAttr(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 }
 
-export function appShellHtml(opts: { slug: string; name?: string; portalUrl: string; path: string }): string {
+const ACCESS_ICONS: Record<string, string> = {
+  restricted: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  org: '<path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"/><path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/><path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"/><path d="M10 6h4"/><path d="M10 10h4"/><path d="M10 14h4"/><path d="M10 18h4"/>',
+  public:
+    '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+};
+
+function accessButtonHtml(access?: AppAccess): string {
+  if (!access) return SHARE_BUTTON;
+  const label = escAttr(access.audience.label);
+  const title = escAttr(`${access.detail}${access.canEdit ? ". Click to change who can open it." : ""}`);
+  const aria = escAttr(`Access: ${access.audience.label}. ${access.detail}${access.canEdit ? ". Change access" : ""}`);
+  const icon = ACCESS_ICONS[access.level] ?? ACCESS_ICONS.restricted;
+  return `<button type="button" class="access-btn" id="access" data-level="${escAttr(access.level)}"${access.canEdit ? "" : " disabled"} title="${title}" aria-label="${aria}"><svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span>${label}</span></button>`;
+}
+
+export function appShellHtml(opts: {
+  slug: string;
+  name?: string;
+  portalUrl: string;
+  path: string;
+  base?: string;
+  access?: AppAccess;
+}): string {
   const slug = escAttr(opts.slug);
-  const path = escAttr(opts.path);
+  const base = opts.base && opts.base !== "/" ? opts.base.replace(/\/$/, "") : "";
+  const path = escAttr(base ? `${base}${opts.path.startsWith("/") ? opts.path : `/${opts.path}`}` : opts.path);
   const name = escAttr(opts.name ?? opts.slug);
+  const accessButton = accessButtonHtml(opts.access);
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -84,7 +110,7 @@ ${SHARE_CSS}
   <span class="name" id="name">${name}</span>
   <span class="ver" id="ver"></span>
   <span class="grow"></span>
-  ${SHARE_BUTTON}
+  ${accessButton}
   <button type="button" class="upd" id="upd">Updated &#8635; Reload</button>
   <button type="button" class="chat-btn" id="chat-toggle" aria-expanded="false" aria-controls="panel"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 3h12a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H8l-5 3V4a1 1 0 0 1 1-1Z"/></svg><span>Chat</span></button>
   <button type="button" class="hide-btn" id="hide" title="Hide bar (⌘⇧. to bring it back)" aria-label="Hide bar">&#10005;</button>
@@ -100,6 +126,7 @@ ${SHARE_CSS}
   window.__qmAppShell = true;
   const slug = ${JSON.stringify(opts.slug).replace(/</g, "\\u003c")};
   const portal = ${JSON.stringify(opts.portalUrl.replace(/\/$/, "")).replace(/</g, "\\u003c")};
+  const versionUrl = ${JSON.stringify(`${base}/__claw__/version`).replace(/</g, "\\u003c")};
   const app = document.getElementById("app");
   const panel = document.getElementById("panel");
   const chat = document.getElementById("chat");
@@ -260,7 +287,7 @@ ${SHARE_JS}
     if (document.hidden || bare) return;
     const mine = ++polls;
     try {
-      const r = await fetch("/__claw__/version", { cache: "no-store" });
+      const r = await fetch(versionUrl, { cache: "no-store" });
       if (!r.ok) return;
       const d = await r.json();
       if (mine !== polls || typeof d.version !== "number") return;
@@ -282,7 +309,7 @@ ${SHARE_JS}
   void poll();
   setInterval(poll, 5000);
   upd.addEventListener("click", () => {
-    void fetch("/__claw__/version", { cache: "no-store" })
+    void fetch(versionUrl, { cache: "no-store" })
       .then((r) => r.json())
       .then((d) => reloadApp(typeof d.version === "number" ? d.version + ":" + (d.live ?? "") : base))
       .catch(() => reloadApp(base));

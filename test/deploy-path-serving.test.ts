@@ -40,7 +40,7 @@ async function fixture(
     await new Promise<void>((r) => (server as unknown as Server).close(() => r()));
     await new Promise<void>((r) => upstream.close(() => r()));
   };
-  return { port, close };
+  return { app, port, close };
 }
 
 test("/d/ path serving sandboxes proxied HTML so an app cannot act on the portal's origin", async () => {
@@ -73,6 +73,43 @@ test("/d/ path serving strips clear-site-data so an app cannot log its viewers o
     const page = await httpGet(f.port, "/d/mysite/", { "x-as-principal": "alice@example.com" });
     assert.equal(page.status, 200);
     assert.equal(page.headers["clear-site-data"], undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test("/d/ path serving gives the owner the shell and version endpoint in path mode", async () => {
+  const f = await fixture({ deployAppsLoginUrl: "https://portal.example.com" });
+  const headers = { "x-as-principal": "alice@example.com" };
+  try {
+    const page = await httpGet(f.port, "/d/mysite/reports?tab=2", {
+      ...headers,
+      accept: "text/html",
+      "sec-fetch-dest": "document",
+    });
+    assert.equal(page.status, 200);
+    assert.match(page.body, /__qmAppShell/);
+    assert.match(page.body, /<iframe id="app" src="\/d\/mysite\/reports\?tab=2"/);
+    assert.match(page.body, /"\/d\/mysite\/__claw__\/version"/);
+    assert.match(page.body, /id="access"/);
+    const version = await httpGet(f.port, "/d/mysite/__claw__/version", headers);
+    assert.equal(version.status, 200);
+    const body = JSON.parse(version.body) as { version: number; access: { audience: { label: string } } };
+    assert.equal(body.version, 1);
+    assert.equal(body.access.audience.label, "Private");
+    const frame = await httpGet(f.port, "/d/mysite/", { ...headers, "sec-fetch-dest": "iframe" });
+    assert.equal(frame.status, 200);
+    assert.equal(frame.body, "UPSTREAM OK");
+    const asset = await httpGet(f.port, "/d/mysite/assets/app.js", headers);
+    assert.equal(asset.status, 200);
+    assert.equal(asset.body, "UPSTREAM OK");
+    await f.app.shareApp("mysite", scopeId("personal", "bob@example.com"), "read", { createdBy: "alice@example.com" });
+    const viewer = await httpGet(f.port, "/d/mysite/", {
+      "x-as-principal": "bob@example.com",
+      "sec-fetch-dest": "document",
+      accept: "text/html",
+    });
+    assert.equal(viewer.body, "UPSTREAM OK");
   } finally {
     await f.close();
   }
