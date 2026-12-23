@@ -5,6 +5,14 @@ interface AppVersionView {
   parentCommit?: string;
 }
 
+type AppAudienceLevel = "private" | "workspace" | "shared" | "org" | "public";
+
+export interface AppAudience {
+  level: AppAudienceLevel;
+  label: string;
+  count?: number;
+}
+
 export interface AppView {
   id: string;
   status?: "running" | "stopped" | "archived" | string;
@@ -25,6 +33,14 @@ export interface AppView {
   permission?: "read" | "write";
   embedAncestors?: string[];
   public?: boolean;
+  audience?: AppAudience | string;
+  savedEdits?: {
+    commit?: string;
+    savedAt?: number;
+    publishAt?: number;
+    publishFailure?: string;
+  };
+  served?: { version: number; live?: number };
   createdAt?: number;
   updatedAt?: number;
   lastAccessAt?: number;
@@ -81,6 +97,38 @@ export function appSlug(d: AppView): string {
 export function appLatestAt(d: AppView): number {
   const applied = d.versions?.find((version) => version.version === (d.appliedVersion ?? d.currentVersion));
   return applied?.createdAt ?? d.versions?.at(-1)?.createdAt ?? 0;
+}
+
+const AUDIENCE_LEVELS: Record<string, AppAudienceLevel> = {
+  private: "private",
+  workspace: "workspace",
+  shared: "shared",
+  org: "org",
+  public: "public",
+};
+
+export function appAudience(d: AppView): AppAudience {
+  if (typeof d.audience === "string" && d.audience.trim()) {
+    const label = d.audience.trim();
+    const level = AUDIENCE_LEVELS[label.toLowerCase()] ?? (label.startsWith("Shared with") ? "shared" : "private");
+    return { level, label };
+  }
+  if (d.audience && typeof d.audience === "object" && typeof d.audience.label === "string") {
+    return {
+      level: AUDIENCE_LEVELS[d.audience.level] ?? "private",
+      label: d.audience.label,
+      ...(d.audience.count !== undefined ? { count: d.audience.count } : {}),
+    };
+  }
+  if (d.public) return { level: "public", label: "Public" };
+  if (d.ownerScopeId?.startsWith("org:")) return { level: "org", label: "Org" };
+  if (d.createdInScope && !d.createdInScope.startsWith("personal:")) return { level: "workspace", label: "Workspace" };
+  if (d.ownerScopeId && !d.ownerScopeId.startsWith("personal:")) return { level: "workspace", label: "Workspace" };
+  return { level: "private", label: "Private" };
+}
+
+export function appPublishFailure(d: AppView): string | undefined {
+  return d.savedEdits?.publishFailure?.trim() || undefined;
 }
 
 export interface AppViewer {

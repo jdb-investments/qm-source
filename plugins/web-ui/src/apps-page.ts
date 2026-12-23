@@ -16,12 +16,14 @@ import {
   appAfterRestore,
   appActionView,
   appArchiveUndoAvailable,
+  appAudience,
   appCanManage as canManage,
   appContextScope,
   appInScope,
   appListRefreshCanRedraw,
   appListAfterRestoreRefresh,
   appLatestAt,
+  appPublishFailure,
   appSlug,
   appTab,
   appTabEmptyMessage,
@@ -112,6 +114,63 @@ function permissionBadge(d: AppView): TemplateResult {
   >`;
 }
 
+function audiencePill(d: AppView): TemplateResult {
+  const audience = appAudience(d);
+  return html`<span class="app-audience ${audience.level}" data-level=${audience.level}>${audience.label}</span>`;
+}
+
+function appVersionInfo(d: AppView): TemplateResult | typeof nothing {
+  const live = d.appliedVersion ?? d.currentVersion;
+  const pending =
+    d.currentVersion !== undefined && d.appliedVersion !== undefined && d.currentVersion !== d.appliedVersion;
+  const updatedAt = appLatestAt(d);
+  if (live === undefined && !updatedAt) return nothing;
+  return html`<span class="app-info">
+    ${live !== undefined ? html`<span class="app-version">v${live}</span>` : nothing}
+    ${pending ? html`<span class="app-version-latest">Latest v${d.currentVersion}</span>` : nothing}
+    ${updatedAt
+      ? html`<span class="app-updated" title=${new Date(updatedAt).toLocaleString()}>Updated ${relTime(updatedAt)}</span>`
+      : nothing}
+  </span>`;
+}
+
+function publishFailure(d: AppView): TemplateResult | typeof nothing {
+  const failure = appPublishFailure(d);
+  return failure
+    ? html`<div class="app-publish-failure" role="alert">
+        <strong>Latest publish failed</strong><span>${failure}</span>
+      </div>`
+    : nothing;
+}
+
+function shareTarget(d: AppView) {
+  return {
+    type: "deploy" as const,
+    id: d.id,
+    title: appTitle(d),
+    owner: d.ownerScopeId ?? appState.me?.personalScope ?? "",
+  };
+}
+
+function shareHooks(d: AppView) {
+  return {
+    onChange: () => {
+      void refreshApps().then(() => {
+        const updated = appList.find((item) => item.id === d.id);
+        if (!updated) return;
+        if (activeApp?.id === d.id) {
+          activeApp = {
+            ...activeApp,
+            ...updated,
+            ...(activeApp.savedEdits ? { savedEdits: activeApp.savedEdits } : {}),
+          };
+          drawAppDetail(activeApp);
+        } else if (!activeApp) drawAppsPage();
+      });
+    },
+  };
+}
+
 function ownerLabel(d: AppView): string {
   if (d.ownerScopeId === appState.me?.personalScope) return "Owned by you";
   if (d.ownerScopeId?.startsWith("personal:"))
@@ -184,18 +243,25 @@ function appCard(d: AppView): TemplateResult {
           : thumb
       }
       <div class="app-card-body">
-        <span class="list-row-title" dir="auto" title=${appTitle(d)}>${appTitle(d)}</span>
+        <div class="app-card-title">
+          <span class="list-row-title" dir="auto" title=${appTitle(d)}>${appTitle(d)}</span>
+          ${audiencePill(d)}
+        </div>
         <div class="app-card-meta">
           <span class="app-status ${statusClass(d)}"><span></span>${statusLabel(d)}</span>
-          <button
-            class="btn app-manage"
-            type="button"
-            aria-label=${`Manage ${appTitle(d)}`}
-            @click=${() => void openApp(d)}
-          >
-            Manage
-          </button>
+          <div class="app-card-actions">
+            ${d.canShare ? shareButton(shareTarget(d), shareHooks(d)) : nothing}
+            <button
+              class="btn app-manage"
+              type="button"
+              aria-label=${`Manage ${appTitle(d)}`}
+              @click=${() => void openApp(d)}
+            >
+              Manage
+            </button>
+          </div>
         </div>
+        ${appVersionInfo(d)} ${publishFailure(d)}
       </div>
     </div>
   `;
@@ -206,6 +272,7 @@ function appRow(d: AppView): TemplateResult {
   const title = html`
     <span class="app-row-title">
       <span class="list-row-title" dir="auto">${appTitle(d)}</span>
+      ${audiencePill(d)} ${appVersionInfo(d)}
     </span>
   `;
   return html`
@@ -224,6 +291,7 @@ function appRow(d: AppView): TemplateResult {
       }
       <div class="app-row-actions" aria-label="App status and actions">
         <span class="app-status ${statusClass(d)}"><span></span>${statusLabel(d)}</span>
+        ${d.canShare ? shareButton(shareTarget(d), shareHooks(d)) : nothing}
         <button
           class="btn app-manage"
           type="button"
@@ -233,6 +301,7 @@ function appRow(d: AppView): TemplateResult {
           Manage
         </button>
       </div>
+      ${publishFailure(d)}
     </div>
   `;
 }
@@ -342,6 +411,7 @@ function drawAppDetail(d: AppView, loading = false): void {
           <div>
             <div class="app-heading-title">
               <h2 dir="auto">${appTitle(d)}</h2>
+              ${audiencePill(d)}
               <span class="app-status ${statusClass(d)}"><span></span>${statusLabel(d)}</span>
             </div>
             <div class="app-detail-url">${d.webUrl ?? appSlug(d)}</div>
@@ -353,6 +423,7 @@ function drawAppDetail(d: AppView, loading = false): void {
         </div>
         ${loading ? html`<div class="hint">Loading authoritative app details…</div>` : nothing}
         ${appNotices.detail?.id === d.id ? html`<div class="status">${appNotices.detail.text}</div>` : nothing}
+        ${publishFailure(d)}
 
         <div class="app-summary">
           <span>Live v${d.appliedVersion ?? d.currentVersion ?? "—"}</span>
@@ -365,7 +436,7 @@ function drawAppDetail(d: AppView, loading = false): void {
             ${contextScope && contextScope !== d.ownerScopeId ? html`<span class="app-secondary-context">Created in ${scopeChip(contextScope)}</span>` : nothing}
             ${d.createdBy && !d.ownedByCreator ? html`<span class="app-secondary-context">Created by ${d.createdByName ?? friendlyPrincipal(d.createdBy)}</span>` : nothing}
           </div>
-          ${d.canShare ? shareButton({ type: "deploy", id: d.id, title: appTitle(d), owner: d.ownerScopeId! }) : permissionBadge(d)}
+          ${d.canShare ? shareButton(shareTarget(d), shareHooks(d)) : permissionBadge(d)}
         </div>
 
         ${
