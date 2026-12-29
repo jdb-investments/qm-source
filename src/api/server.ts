@@ -399,8 +399,15 @@ async function gate(
 }
 
 function externalRouteAllowed(method: string, pathname: string): boolean {
-  if (method === "GET" && (pathname === "/v1/web/me" || pathname === "/v1/contexts" || pathname === "/v1/sessions"))
+  if (
+    method === "GET" &&
+    (pathname === "/v1/web/me" ||
+      pathname === "/v1/contexts" ||
+      pathname === "/v1/sessions" ||
+      pathname === "/v1/surface-config")
+  )
     return true;
+  if (method === "GET" && /^\/v1\/principals\/[^/]+\/canonical$/.test(pathname)) return true;
   if (method === "POST" && (pathname === "/v1/sessions" || pathname === "/v1/web/turn")) return true;
   if (method === "GET" && /^\/v1\/sessions\/[^/]+$/.test(pathname)) return true;
   if (method === "PUT" && /^\/v1\/sessions\/[^/]+\/persona$/.test(pathname)) return true;
