@@ -62,6 +62,29 @@ async function me(ctx: ApiCtx): Promise<void> {
   const config = deps.web?.me;
   if (!actor || !config) return sendJson(res, 404, { error: "not_found" });
   const user = actor.p;
+  if (deps.identity.classify(user).type === "external") {
+    const branding = await resolveBranding(deps.config, orgScope(deps), deps.brandingDefault);
+    const botName = branding.selfLabel?.trim() || deps.brandingDefault?.selfLabel?.trim() || "Assistant";
+    const allowedBots: Array<{ id: string | null; name: string }> = [];
+    if (deps.identity.externalDefaultBotAllowed(user)) allowedBots.push({ id: null, name: botName });
+    const listed = await ctx.app.personas?.list(user).catch(swallowAs("web: external allowed bots", null));
+    if (listed?.status === "ok")
+      for (const persona of listed.value) allowedBots.push({ id: persona.id, name: persona.name });
+    return sendJson(res, 200, {
+      user,
+      external: true,
+      personalScope: "",
+      org: orgId(),
+      companyName: branding.orgName?.trim() || null,
+      ...(branding.markUrl ? { companyLogoUrl: branding.markUrl } : {}),
+      ...(branding.supportSlackUrl ? { supportSlackUrl: branding.supportSlackUrl } : {}),
+      mode: "portal",
+      displayName: actor.n?.trim() || null,
+      botName,
+      allowedBots,
+      permissions: [],
+    });
+  }
   const [permissions, slack, slackInstalled, auth, branding, starters, teammate, hasSentWebMessage, appConnections] =
     await Promise.all([
       permissionsOf(ctx, user),

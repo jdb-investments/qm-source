@@ -24,8 +24,8 @@ import { canReadNotebook, searchAcrossScopes } from "../../memory/cross-scope.ts
 import { sessionSharingRoutes } from "./session-sharing.ts";
 import { sessionParticipantRoutes } from "./session-participants.ts";
 import { SHARE_ERROR_STATUS } from "./sharing.ts";
-import type { ScopeId, Session } from "../../types.ts";
-import { parseScopeId, personalScope, scopeId as makeScopeId } from "../../types.ts";
+import type { Session } from "../../types.ts";
+import { canonicalScopeId, parseScopeId, personalScope, scopeId as makeScopeId, type ScopeId } from "../../types.ts";
 import { botFirstEnabled } from "../../sessions/main-chat.ts";
 import {
   BOT_OVERVIEW,
@@ -56,6 +56,7 @@ import { cardsShownInSession } from "../session-approval-cards.ts";
 import { sendJson, sendProblem } from "../http.ts";
 import { resolveBranding } from "../../resolution/branding.ts";
 import { isOwnScopeBotWork, loadsScopeContext } from "../../resolution/context-filter.ts";
+import { isSharedChatScope } from "../../sessions/shared-chat.ts";
 import { audit, isObj, orgScope, requirePersonAuthority, resolveSelfRead } from "./shared.ts";
 import { selfReadAudience } from "../../auth/self-read-audience.ts";
 import {
@@ -185,6 +186,25 @@ async function spawnWebSession(ctx: ApiCtx): Promise<void> {
   };
   if (typeof b.principalId !== "string" || !b.principalId || typeof b.scopeId !== "string" || !b.scopeId)
     return sendJson(ctx.res, 400, { error: "bad_request", message: "principalId and scopeId required" });
+  if (ctx.deps.identity.classify(b.principalId).type === "external") {
+    const scope = canonicalScopeId(b.scopeId as ScopeId);
+    const parsed = parseScopeId(scope);
+    if (
+      b.mainChatBot !== undefined ||
+      (parsed.kind !== "channel" && parsed.kind !== "group") ||
+      isSharedChatScope(scope) ||
+      !ctx.deps.identity.externalCanAccessScope(b.principalId, scope)
+    )
+      return sendJson(ctx.res, 403, { error: "forbidden", message: "you can't start a conversation there" });
+    const bots = await ctx.app.personas?.list(b.principalId);
+    const anyBot =
+      ctx.deps.identity.externalDefaultBotAllowed(b.principalId) || (bots?.status === "ok" && bots.value.length > 0);
+    if (!anyBot)
+      return sendJson(ctx.res, 403, { error: "forbidden", message: "no bots are enabled for your external account" });
+    const out = await ctx.app.spawnSession(b.principalId, { scopeId: scope });
+    if (!out) return sendJson(ctx.res, 403, { error: "forbidden", message: "you can't start a conversation there" });
+    return sendJson(ctx.res, 201, out);
+  }
   if (b.mainChatBot !== undefined)
     return spawnMainChat(ctx, b.principalId, b.scopeId, b.mainChatBot, b.restoreArchived === true);
   const out = await ctx.app.spawnSession(b.principalId, { scopeId: b.scopeId });

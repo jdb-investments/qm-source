@@ -6,6 +6,17 @@ import { pageHeader, table, card, badge, skeletonCards, subline, matches } from 
 import { keychain } from "./keychain.ts";
 import { detail, grantOf, labelRole, userHref } from "./user-detail.ts";
 
+const externalKindLabel = (m: any): string => {
+  if (m.kind === "external") return "external";
+  if (m.kind === "teammate") return "teammate";
+  return labelRole(m.role);
+};
+
+const externalDefaultBotLabel = (m: any): string => {
+  if (m.kind !== "external") return "-";
+  return m.defaultBot ? "Allowed" : "No";
+};
+
 const failure = (r: any, fallback: string) =>
   r.status === 403 ? "You don't administer this scope." : r.data?.message || `${fallback} (${r.status}).`;
 
@@ -24,6 +35,12 @@ function users(page: AdminPage, initial: any) {
   let filter = "";
   let showOffboarded = false;
   let [email, role, message, inviteLink, inviteWarning] = ["", "member", "", "", ""];
+  let [extEmail, extExpires, extScopes, extDefaultBot] = [
+    "",
+    new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+    "",
+    false,
+  ];
   let busy = false;
   const confirmGrant = (id: string, targetRole: string) =>
     window.confirm(
@@ -92,6 +109,63 @@ function users(page: AdminPage, initial: any) {
         : 'Remove "' + m.email + '" from the list?';
     if (window.confirm(question))
       void act(() => page.api("DELETE", "/api/external-users/" + encodeURIComponent(m.email)), "Revoke failed");
+  };
+  const parseScopes = (raw: string): string[] =>
+    raw
+      .split(/[\s,]+/)
+      .map((value) => value.trim())
+      .filter(Boolean);
+  const editExternalScopes = (m: any) => {
+    const raw = window.prompt(
+      "Permitted shared scope IDs (channel:… or group:…), separated by commas:",
+      (m.conversations || []).join(", "),
+    );
+    if (raw === null) return;
+    void act(
+      () =>
+        page.api("PUT", "/api/external-users/" + encodeURIComponent(m.email) + "/access", {
+          conversations: parseScopes(raw),
+          defaultBot: m.defaultBot === true,
+        }),
+      "Could not update access",
+    );
+  };
+  const toggleExternalDefaultBot = (m: any) => {
+    void act(
+      () =>
+        page.api("PUT", "/api/external-users/" + encodeURIComponent(m.email) + "/access", {
+          conversations: m.conversations || [],
+          defaultBot: !(m.defaultBot === true),
+        }),
+      "Could not update default bot access",
+    );
+  };
+  const inviteExternal = (event: Event) => {
+    event.preventDefault();
+    void act(
+      () =>
+        page.api("POST", "/api/external-users", {
+          email: extEmail.trim(),
+          expiresAt: extExpires,
+          conversations: parseScopes(extScopes),
+          defaultBot: extDefaultBot,
+        }),
+      "External invite failed",
+      (r) => {
+        extEmail = "";
+        extScopes = "";
+        extDefaultBot = false;
+        message = r.data.emailSent
+          ? "External invite sent to " + r.data.member.email
+          : "Invited " + r.data.member.email + ".";
+        if (r.data.emailSent || !r.data.signInUrl) return;
+        inviteLink = r.data.signInUrl;
+        inviteWarning =
+          data.inviteEmail?.configured === false
+            ? "You'll need to configure RESEND_API_KEY to send magic link emails. Otherwise, share the link directly:"
+            : "Email couldn't be sent. Share the invite link directly.";
+      },
+    );
   };
   const invite = (event: Event) => {
     event.preventDefault();
@@ -270,31 +344,104 @@ function users(page: AdminPage, initial: any) {
           )}
           ${card(
             "Invitations",
-            "Access granted by email. Revoking ends access to this instance.",
-            table(
-              ["Email", "Role", "Expires", "Invited by", "Status", ""],
-              (data.externalUsers || [])
-                .filter((m: any) => matches(filter, m.email, m.role, m.invitedBy || "", m.status))
-                .map((m: any) => [
-                  { text: m.email, cls: "mono" },
-                  { node: subline(labelRole(m.role)) },
-                  m.expiresAt === null ? "No expiration" : formatMessageTime(m.expiresAt),
-                  m.invitedBy || "-",
-                  { node: badge(m.status === "active" ? "Active" : "Expired", m.status === "active" ? "ok" : "warn") },
-                  (page.fullAdmin || m.role !== "org_admin") &&
-                  (m.status === "active" || (m.kind !== "teammate" && Date.now() - m.expiresAt >= 86400000))
-                    ? {
-                        action: {
-                          label: m.status === "active" ? "Revoke" : "Remove",
-                          danger: m.status === "active",
-                          disabled: busy,
-                          run: () => revokeExternal(m),
-                        },
-                      }
-                    : "",
-                ]),
-              "No invitations yet.",
-            ),
+            "Access granted by email. Teammates count as internal members; external users only reach explicitly permitted shared conversations and bots.",
+            html`<form class="grant-form" @submit=${inviteExternal}>
+                <div class="f grow">
+                  <label for="external-email">External email</label>
+                  <input
+                    id="external-email"
+                    type="email"
+                    required
+                    placeholder="partner@example.com"
+                    .value=${extEmail}
+                    @input=${(e: Event) => (extEmail = (e.target as HTMLInputElement).value)}
+                  />
+                </div>
+                <div class="f">
+                  <label for="external-expires">Expires</label>
+                  <input
+                    id="external-expires"
+                    type="date"
+                    required
+                    .value=${extExpires}
+                    @input=${(e: Event) => (extExpires = (e.target as HTMLInputElement).value)}
+                  />
+                </div>
+                <div class="f grow">
+                  <label for="external-scopes">Shared scopes</label>
+                  <input
+                    id="external-scopes"
+                    type="text"
+                    placeholder="channel:C123, group:web:…"
+                    .value=${extScopes}
+                    @input=${(e: Event) => (extScopes = (e.target as HTMLInputElement).value)}
+                  />
+                </div>
+                <div class="f">
+                  <label for="external-default-bot">Default bot</label>
+                  <input
+                    id="external-default-bot"
+                    type="checkbox"
+                    .checked=${extDefaultBot}
+                    @change=${(e: Event) => (extDefaultBot = (e.target as HTMLInputElement).checked)}
+                  />
+                </div>
+                <button class="btn primary" ?disabled=${busy}>Invite external user</button>
+              </form>
+              ${table(
+                ["Email", "Type / role", "Expires", "Shared scopes", "Default bot", "Status", ""],
+                (data.externalUsers || [])
+                  .filter((m: any) =>
+                    matches(
+                      filter,
+                      m.email,
+                      m.role,
+                      m.kind || "",
+                      m.invitedBy || "",
+                      m.status,
+                      ...(m.conversations || []),
+                    ),
+                  )
+                  .map((m: any) => [
+                    { text: m.email, cls: "mono" },
+                    { node: subline(externalKindLabel(m)) },
+                    m.expiresAt === null ? "No expiration" : formatMessageTime(m.expiresAt),
+                    { node: subline((m.conversations || []).join(", ") || "None") },
+                    externalDefaultBotLabel(m),
+                    {
+                      node: badge(m.status === "active" ? "Active" : "Expired", m.status === "active" ? "ok" : "warn"),
+                    },
+                    {
+                      actions: [
+                        ...(m.kind === "external" || m.kind === undefined
+                          ? [
+                              { label: "Edit scopes", disabled: busy, run: () => editExternalScopes(m) },
+                              ...(m.kind === "external"
+                                ? [
+                                    {
+                                      label: m.defaultBot ? "Disable default bot" : "Enable default bot",
+                                      disabled: busy,
+                                      run: () => toggleExternalDefaultBot(m),
+                                    },
+                                  ]
+                                : []),
+                            ]
+                          : []),
+                        ...(page.fullAdmin || m.role !== "org_admin"
+                          ? [
+                              {
+                                label: m.status === "active" ? "Revoke" : "Remove",
+                                danger: m.status === "active",
+                                disabled: busy,
+                                run: () => revokeExternal(m),
+                              },
+                            ]
+                          : []),
+                      ],
+                    },
+                  ]),
+                "No invitations yet.",
+              )}`,
           )}
         </div>`,
       page.host,

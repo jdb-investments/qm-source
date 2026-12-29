@@ -1,8 +1,8 @@
 import type { DirectoryMember } from "../directory/directory-store.ts";
 import { canonicalPerson, freshWebThread, ownsWebThread, samePerson } from "../directory/person.ts";
 import { isWebThread } from "../sessions/session-store.ts";
-import { isSharedChat, membersChangedItem } from "../sessions/shared-chat.ts";
-import { personalScope, type Session } from "../types.ts";
+import { isSharedChat, membersChangedItem, sharedChatScope } from "../sessions/shared-chat.ts";
+import { canonicalScopeId, personalScope, type ScopeId, type Session } from "../types.ts";
 import { reportFailureAs } from "../util/errors.ts";
 import type { AppHelpers } from "./app-helpers.ts";
 import type { App, AppDeps, ChatMembers } from "./app-types.ts";
@@ -14,8 +14,27 @@ export function createParticipantMethods(
   App,
   "sessionParticipants" | "suggestedPeople" | "addSessionParticipants" | "removeSessionParticipant" | "entersSharedChat"
 > {
-  const invitable = (member: DirectoryMember | undefined): member is DirectoryMember =>
-    member?.type === "internal" && deps.identity.isInternal(deps.identity.classify(member.principalId));
+  const invitable = (member: DirectoryMember | undefined): member is DirectoryMember => {
+    if (!member) return false;
+    const classified = deps.identity.classify(member.principalId);
+    return (
+      (member.type === "internal" && deps.identity.isInternal(classified)) ||
+      (member.type === "external" && classified.type === "external")
+    );
+  };
+
+  async function syncExternalConversation(principalId: string, scope: ScopeId, present: boolean): Promise<void> {
+    if (deps.identity.classify(principalId).type !== "external") return;
+    const member = deps.identity.externalMember(principalId);
+    if (!member || member.kind !== "external") return;
+    const target = canonicalScopeId(scope);
+    const existing = member.conversations ?? [];
+    const next = present
+      ? [...new Set([...existing, target])].sort()
+      : existing.filter((entry) => canonicalScopeId(entry as ScopeId) !== target);
+    if (next.length === existing.length && next.every((entry, index) => entry === existing[index])) return;
+    await deps.identity.putExternalMember({ ...member, conversations: next, updatedAt: Date.now() });
+  }
 
   const shareable = (session: Session, principalId: string): boolean =>
     session.surface === "web" &&
@@ -117,7 +136,10 @@ export function createParticipantMethods(
           return { status: "confirm_audience" as const, gains };
         const added = gains.map((gain) => gain.principalId);
         await deps.sharedChats.share(tenant, session, added);
-        for (const gain of gains)
+        const sharedScope = sharedChatScope(session.threadRef);
+        for (const gain of gains) {
+          if (invited.find((member) => samePerson(member.principalId, gain.principalId))?.type === "external")
+            await syncExternalConversation(gain.principalId, sharedScope, true);
           h.recordAudit({
             at: Date.now(),
             principalId,
@@ -126,6 +148,7 @@ export function createParticipantMethods(
             scopeLabel: session.scopeId,
             detail: session.id,
           });
+        }
         await recordMembers(session, "added", principalId, added);
         return null;
       });
@@ -152,6 +175,7 @@ export function createParticipantMethods(
           (await deps.sharedChats.chatTree(session)).map((inScope) => inScope.id),
           memberId,
         );
+        await syncExternalConversation(memberId, sharedChatScope(session.threadRef), false);
         h.recordAudit({
           at: Date.now(),
           principalId,

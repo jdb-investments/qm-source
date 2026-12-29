@@ -28,6 +28,9 @@ export interface Me {
   supportSlackUrl?: string;
   teammate?: string;
   permissions?: string[];
+  external?: boolean;
+  botName?: string;
+  allowedBots?: Array<{ id: string | null; name: string }>;
 }
 
 const VIEWS = [

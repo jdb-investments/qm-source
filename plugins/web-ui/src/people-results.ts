@@ -154,7 +154,7 @@ export function memberRowTpl(row: {
 
 export async function searchInternalPeople(query: string): Promise<DirectoryMatch[]> {
   const response = await api<{ matches?: DirectoryMatch[] }>(`/api/directory/resolve?q=${encodeURIComponent(query)}`);
-  return (response.matches ?? []).filter((match) => match.type === "internal");
+  return (response.matches ?? []).filter((match) => match.type === "internal" || match.type === "external");
 }
 
 export const LISTED_PEOPLE = 8;

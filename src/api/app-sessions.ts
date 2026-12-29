@@ -588,7 +588,12 @@ export function createSessionMethods(
       rows.map((row) => row.scopeId),
       principalId,
     );
-    return rows.filter((row) => allowed.get(row.scopeId) !== false);
+    const external = deps.identity.classify(principalId).type === "external";
+    return rows.filter(
+      (row) =>
+        allowed.get(row.scopeId) !== false &&
+        (!external || deps.identity.externalCanAccessScope(principalId, row.scopeId)),
+    );
   }
 
   async function decorateSessions(principalId: string, rows: Session[]): Promise<Session[]> {
@@ -1578,10 +1583,12 @@ export function createSessionMethods(
     },
 
     async spawnSession(principalId, opts) {
-      const scope = isSharedChatScope(opts.scopeId) ? scopeId("personal", principalId) : opts.scopeId;
+      const external = deps.identity.classify(principalId).type === "external";
+      if (external && isSharedChatScope(opts.scopeId)) return null;
+      const scope = !external && isSharedChatScope(opts.scopeId) ? scopeId("personal", principalId) : opts.scopeId;
       const parsed = parseScopeId(scope);
       if (parsed.kind === "personal") {
-        if (!samePerson(parsed.ref, principalId)) return null;
+        if (external || !samePerson(parsed.ref, principalId)) return null;
       } else if (!(await principalCanAccessCurrentScope(principalId, scope))) {
         return null;
       }

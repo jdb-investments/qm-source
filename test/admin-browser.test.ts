@@ -26,6 +26,7 @@ const ADMIN_PAGES = [
   "GET /v1/admin/egress",
   "GET /v1/admin/errors",
   "POST /v1/admin/external-users",
+  "PUT /v1/admin/external-users/:email/access",
   "DELETE /v1/admin/external-users/:email",
   "GET /v1/admin/files",
   "GET /v1/admin/files/download",

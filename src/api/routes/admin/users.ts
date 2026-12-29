@@ -9,7 +9,12 @@ import { isAdminRole, isGrantRole, type AdminRole, type GrantRole } from "../../
 import type { DirectoryMember } from "../../../directory/directory-store.ts";
 import { computeUsers } from "../../../admin/users.ts";
 import { INVITE_EMAIL_NOT_CONFIGURED, renderInviteEmail } from "../../../admin/invite-email.ts";
-import { externalMemberActive, validEmail, type ExternalMember } from "../../../identity/external-members.ts";
+import {
+  externalMemberActive,
+  normalizeExternalConversations,
+  validEmail,
+  type ExternalMember,
+} from "../../../identity/external-members.ts";
 import { resolveBranding } from "../../../resolution/branding.ts";
 import { errMessage } from "../../../util/errors.ts";
 import { normalizeInboundExpiresAt } from "../../expiry.ts";
@@ -152,7 +157,172 @@ export async function inviteTeammate(ctx: ApiCtx): Promise<void> {
   return inviteUser(ctx, true);
 }
 
+async function inviteRestrictedExternal(ctx: ApiCtx): Promise<void> {
+  const { res, deps, body } = ctx;
+  const scope = orgScope(deps);
+  const actor = await authorizeAdmin(ctx, scope);
+  if (!actor) return;
+  const bad = (message: string) => sendJson(res, 400, { error: "bad_request", message });
+  const b = isObj(body) ? body : {};
+  const email = String(b.email ?? "")
+    .trim()
+    .toLowerCase();
+  if (!validEmail(email)) return bad("a valid email address is required");
+  if (b.role !== undefined && b.role !== "member") {
+    const actorRole = adminStatusFromGrants(await deps.admin.listGrants(tenantOf(ctx)), actor.id).role;
+    if (actorRole === "owner")
+      return sendJson(res, 403, { error: "forbidden", message: "only an org admin may manage org_admin access" });
+    return bad("external users cannot hold an admin role");
+  }
+  const expiry = normalizeInboundExpiresAt(endOfDayUtc(b.expiresAt));
+  if (!expiry.ok) return bad(expiry.message);
+  if (!deps.portalUrl || !deps.portalIdentitySecret)
+    return sendJson(res, 503, {
+      error: "not_configured",
+      message: "Invitation sign-in requires a portal and durable token storage.",
+    });
+  const now = Date.now();
+  if (expiry.value === undefined || expiry.value <= now) return bad("expiresAt is required and must be in the future");
+  await deps.identity.refresh(true);
+  if (deps.identity.deactivationSource(email) === "manual")
+    return sendJson(res, 409, {
+      error: "conflict",
+      message: "This account is manually deactivated. Reactivate it before inviting them.",
+    });
+  const existing = deps.identity.externalMember(email);
+  if (existing?.kind === "teammate") return bad("Manage this teammate in Users.");
+  const grants = await deps.admin.listGrants(tenantOf(ctx));
+  const holdsGrant = adminStatusFromGrants(grants, email).isAdmin;
+  if (!existing || existing.kind !== "external") {
+    if (await orgMember(ctx, email, true)) return sendJson(res, 409, { error: "conflict", message: ALREADY_A_MEMBER });
+    if (holdsGrant) return sendJson(res, 409, { error: "conflict", message: UNINVITED_ROLE_HOLDER });
+  } else if (holdsGrant) {
+    return sendJson(res, 409, { error: "conflict", message: HOLDS_OWN_GRANT });
+  }
+  const conversations =
+    b.conversations !== undefined
+      ? normalizeExternalConversations(b.conversations)
+      : { ok: true as const, conversations: (existing?.kind === "external" ? existing.conversations : []) ?? [] };
+  if (!conversations.ok) return bad(conversations.message);
+  if (b.defaultBot !== undefined && typeof b.defaultBot !== "boolean") return bad("defaultBot must be a boolean");
+  const defaultBot =
+    b.defaultBot !== undefined ? b.defaultBot : existing?.kind === "external" && existing.defaultBot === true;
+  const created = existing === undefined || existing.kind !== "external";
+  const readmitted = existing !== undefined && !externalMemberActive(existing, now);
+  const sendInvite = created || readmitted || b.resendInvite === true;
+  const member: ExternalMember = {
+    email,
+    role: "member",
+    expiresAt: expiry.value,
+    kind: "external",
+    conversations: conversations.conversations,
+    defaultBot,
+    inviteId: sendInvite || !existing?.inviteId ? randomUUID() : existing.inviteId,
+    invitedBy: existing?.invitedBy ?? actor.id,
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+  };
+  await deps.identity.putExternalMember(member);
+  const action = created || readmitted ? "external_user.invite" : "external_user.update";
+  audit(ctx, {
+    principalId: actor.id,
+    action,
+    resource: email,
+    scopeLabel: scope,
+  });
+  const signInUrl = `${trimTrailingSlashes(deps.portalUrl)}/auth/invite#token=${encodeURIComponent(
+    await mintSignedPayload(
+      {
+        purpose: "invite",
+        inviteId: member.inviteId,
+        email,
+        org: scope,
+        t: tenantOf(ctx).id,
+        aud: trimTrailingSlashes(deps.portalUrl),
+        iat: now,
+        exp: now + 24 * 60 * 60 * 1000,
+        jti: randomUUID(),
+      },
+      deps.portalIdentitySecret,
+    ),
+  )}`;
+  let emailSent = false;
+  let emailProblem: string | undefined;
+  if (sendInvite) {
+    if (!deps.inviteMailer) emailProblem = INVITE_EMAIL_NOT_CONFIGURED;
+    else {
+      const branding = await resolveBranding(deps.config, scope, deps.brandingDefault);
+      try {
+        await deps.inviteMailer.send({
+          to: email,
+          ...renderInviteEmail({
+            to: email,
+            brandName: branding.selfLabel ?? "qm",
+            invitedBy: actor.id,
+            signInUrl,
+            expiresAt: member.expiresAt,
+            magicLink: true,
+          }),
+        });
+        emailSent = true;
+      } catch (e) {
+        emailProblem = errMessage(e);
+      }
+    }
+  }
+  return sendJson(res, 200, {
+    ok: true,
+    member,
+    created,
+    emailSent,
+    ...(emailProblem ? { emailProblem } : {}),
+    ...(emailSent ? {} : { signInUrl: ctx.capability ? signInUrlOf(deps) : signInUrl }),
+  });
+}
+
+export async function updateExternalUserAccess(ctx: ApiCtx): Promise<void> {
+  const { res, deps, params, body } = ctx;
+  const scope = orgScope(deps);
+  const actor = await authorizeAdmin(ctx, scope);
+  if (!actor) return;
+  const email = String(params.email ?? "")
+    .trim()
+    .toLowerCase();
+  await deps.identity.refresh(true);
+  const existing = deps.identity.externalMember(email);
+  if (!existing || existing.kind !== "external")
+    return sendJson(res, 404, { error: "not_found", message: "external user not found" });
+  const b = isObj(body) ? body : {};
+  if (!("conversations" in b) && !("defaultBot" in b))
+    return sendJson(res, 400, { error: "bad_request", message: "conversations and/or defaultBot required" });
+  const conversations =
+    "conversations" in b
+      ? normalizeExternalConversations(b.conversations)
+      : { ok: true as const, conversations: existing.conversations ?? [] };
+  if (!conversations.ok) return sendJson(res, 400, { error: "bad_request", message: conversations.message });
+  if ("defaultBot" in b && typeof b.defaultBot !== "boolean")
+    return sendJson(res, 400, { error: "bad_request", message: "defaultBot must be a boolean" });
+  const defaultBot = "defaultBot" in b ? (b.defaultBot as boolean) : existing.defaultBot === true;
+  const member: ExternalMember = {
+    ...existing,
+    role: "member",
+    conversations: conversations.conversations,
+    defaultBot,
+    updatedAt: Date.now(),
+  };
+  await deps.identity.putExternalMember(member);
+  audit(ctx, {
+    principalId: actor.id,
+    action: "external_user.access",
+    resource: email,
+    scopeLabel: scope,
+    detail: JSON.stringify({ conversations: member.conversations, defaultBot }),
+  });
+  return sendJson(res, 200, { ok: true, member });
+}
+
 async function inviteUser(ctx: ApiCtx, teammate: boolean): Promise<void> {
+  if (!teammate) return inviteRestrictedExternal(ctx);
   const { res, deps, body } = ctx;
   const scope = orgScope(deps);
   const actor = await authorizeAdmin(ctx, scope);
@@ -522,6 +692,8 @@ export async function createAdminGrant(ctx: ApiCtx): Promise<void> {
   const actor = await authorizeAdmin(ctx, orgScope(deps));
   if (!actor) return;
   const b = body as { principalId?: string; role?: string; scopeId?: string };
+  if (typeof b.principalId === "string" && deps.identity.classify(b.principalId).type === "external")
+    return sendJson(res, 400, { error: "bad_request", message: "external users cannot hold an admin role" });
   const { signOff, held } = routeSignOff(ctx);
   try {
     const { grant, replaced } = await deps.admin.createGrant(

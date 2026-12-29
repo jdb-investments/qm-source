@@ -19,6 +19,7 @@ import type {
 import { orgId as orgIdOf } from "../config.ts";
 import {
   actsAsScope,
+  canonicalScopeId,
   isManageableCreationScope,
   isSystemActor,
   parseScopeId,
@@ -369,7 +370,8 @@ export function createAppHelpers(deps: AppDeps, app: App) {
   }
 
   async function mayUseSharedScope(kind: "channel" | "group", ref: string, actor: Principal): Promise<boolean> {
-    if (!deps.identity.isInternal(actor)) return false;
+    const classified = deps.identity.classify(actor.id);
+    if (!deps.identity.isInternal(classified) && classified.type !== "external") return false;
     return principalCanAccessCurrentScope(actor.id, scopeId(kind, ref));
   }
 
@@ -436,8 +438,9 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       if (isSharedChatScope(scope)) chatScopes.set(scope, parseScopeId(scope).ref);
     }
     if (!chatScopes.size) return new Map();
-    const internal = deps.identity.isInternal(deps.identity.classify(principalId));
-    const rosters = internal ? await deps.managedGroups.rostersMany([...new Set(chatScopes.values())]) : undefined;
+    const classified = deps.identity.classify(principalId);
+    const active = deps.identity.isInternal(classified) || classified.type === "external";
+    const rosters = active ? await deps.managedGroups.rostersMany([...new Set(chatScopes.values())]) : undefined;
     return new Map<ScopeId, boolean>(
       [...chatScopes].map(
         ([scope, ref]) =>
@@ -663,8 +666,12 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       sessions.map((session) => session.scopeId),
       viewer.actorId,
     );
+    const external = deps.identity.classify(viewer.actorId).type === "external";
     const scoped = sessions.filter(
-      (session) => !isPrivateWebRoomSession(session, audience) && allowed.get(session.scopeId) !== false,
+      (session) =>
+        !isPrivateWebRoomSession(session, audience) &&
+        allowed.get(session.scopeId) !== false &&
+        (!external || deps.identity.externalCanAccessScope(viewer.actorId, session.scopeId)),
     );
     return filterRoomAudienceSessions(scoped, audience);
   }
@@ -675,7 +682,12 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       scopes.map((scope) => scope.scopeId),
       principalId,
     );
-    return scopes.filter((scope) => allowed.get(scope.scopeId) !== false);
+    const external = deps.identity.classify(principalId).type === "external";
+    return scopes.filter(
+      (scope) =>
+        allowed.get(scope.scopeId) !== false &&
+        (!external || deps.identity.externalCanAccessScope(principalId, scope.scopeId)),
+    );
   }
 
   async function allMembersInManagedGroup(roomScope: ScopeId, members: readonly Principal[]): Promise<boolean> {
@@ -723,11 +735,71 @@ export function createAppHelpers(deps: AppDeps, app: App) {
       shared ? { shared: true } : undefined,
     );
     if (!session) return null;
+    if (
+      deps.identity.classify(principalId).type === "external" &&
+      !deps.identity.externalCanAccessScope(principalId, session.scopeId)
+    )
+      return null;
     const member = await once(memberships, session.scopeId, () => managedGroupMembership(session.scopeId, principalId));
     return member === false ? null : session;
   }
 
+  async function externalContextsFor(principalId: string): Promise<ContextSummary[]> {
+    await deps.identity.refresh();
+    if (deps.identity.classify(principalId).type !== "external") return [];
+    const member = deps.identity.externalMember(principalId);
+    const scopes = (member?.conversations ?? []) as ScopeId[];
+    if (!scopes.length) return [];
+    const [channels, activityRows] = await Promise.all([
+      deps.directory.listChannels().catch(swallowAs("contexts: external channels", [])),
+      deps.sessions.participantScopes(principalId).catch(swallowAs("contexts: external scopes", [])),
+    ]);
+    const channelsById = new Map(channels.map((channel) => [channel.channelId, channel]));
+    const activity = new Map(activityRows.map((row) => [row.scopeId, row]));
+    const out: ContextSummary[] = [];
+    for (const raw of scopes) {
+      const scope = canonicalScopeId(raw);
+      if (!deps.identity.externalCanAccessScope(principalId, scope)) continue;
+      const { kind, ref } = parseScopeId(scope);
+      if (kind !== "channel" && kind !== "group") continue;
+      const seen = activity.get(scope);
+      if (kind === "group" && isSharedChatScope(scope)) {
+        if ((await managedGroupMembership(scope, principalId)) !== true) continue;
+        const session = await deps.sessions.getByThread(ref).catch(swallowAs("contexts: external shared chat", null));
+        out.push({
+          scopeId: scope,
+          kind: "group",
+          name: session?.title?.trim() || session?.channelName || "Shared chat",
+          sessionCount: seen?.sessionCount ?? 0,
+          lastActivityAt: seen?.lastActivityAt ?? null,
+        });
+        continue;
+      }
+      if (kind === "channel") {
+        const channel = channelsById.get(ref);
+        out.push({
+          scopeId: scope,
+          kind: "channel",
+          name: channel?.name ?? seen?.channelName ?? null,
+          ...(channel?.isPrivate !== undefined ? { isPrivate: channel.isPrivate } : {}),
+          sessionCount: seen?.sessionCount ?? 0,
+          lastActivityAt: seen?.lastActivityAt ?? null,
+        });
+        continue;
+      }
+      out.push({
+        scopeId: scope,
+        kind: "group",
+        name: seen?.channelName ?? null,
+        sessionCount: seen?.sessionCount ?? 0,
+        lastActivityAt: seen?.lastActivityAt ?? null,
+      });
+    }
+    return out.sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0));
+  }
+
   async function contextsFor(principalId: string): Promise<ContextSummary[]> {
+    if (deps.identity.classify(principalId).type === "external") return externalContextsFor(principalId);
     const personal = scopeId("personal", principalId);
     const byScope = new Map<ScopeId, ContextSummary>();
     byScope.set(personal, { scopeId: personal, kind: "personal", name: null, sessionCount: 0, lastActivityAt: null });
@@ -1049,9 +1121,10 @@ export function createAppHelpers(deps: AppDeps, app: App) {
     sharedAccess = new Map<string, Promise<boolean>>(),
   ): Promise<boolean> {
     const actor = deps.identity.classify(principalId);
-    if (!deps.identity.isInternal(actor)) return false;
+    const external = actor.type === "external";
+    if (!deps.identity.isInternal(actor) && !external) return false;
     const { kind, ref } = parseScopeId(session.scopeId);
-    if (kind === "personal") return session.scopeId === scopeId("personal", actor.id);
+    if (kind === "personal") return !external && session.scopeId === scopeId("personal", actor.id);
     if (kind !== "channel" && kind !== "group") return false;
     const subagent = isSubagentThreadRef(session.threadRef);
     const key = subagent ? `subagent ${session.scopeId}` : session.scopeId;

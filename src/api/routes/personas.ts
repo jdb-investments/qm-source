@@ -579,6 +579,13 @@ async function setSessionPersona(ctx: ApiCtx): Promise<void> {
   const personaId = isObj(ctx.body) ? ctx.body.personaId : undefined;
   if (personaId !== null && (typeof personaId !== "string" || !personaId))
     return sendJson(ctx.res, 400, { error: "bad_request", message: "personaId (string or null) required" });
+  const external = ctx.deps.identity.classify(principalId).type === "external";
+  if (external && personaId === null && !ctx.deps.identity.externalDefaultBotAllowed(principalId))
+    return sendJson(ctx.res, 403, { error: "forbidden", message: "the default bot isn't enabled for your external account" });
+  if (external && typeof personaId === "string") {
+    const held = await personas.role(principalId, personaId, viewed.session.scopeId);
+    if (!held) return sendJson(ctx.res, 403, { error: "forbidden", message: "that bot isn't shared with your external account" });
+  }
   const scope = await resolvePersonaReadScope(ctx, principalId);
   respond(ctx, await personas.assign(principalId, viewed.session, personaId, scope.onlyScopes), "persona");
 }

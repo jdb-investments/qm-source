@@ -36,6 +36,7 @@ import {
   getUserDetail,
   inviteExternalUser,
   inviteTeammate,
+  updateExternalUserAccess,
   listUsers,
   resetUserToBrandNew,
   revokeAdminGrant,
@@ -641,6 +642,13 @@ const routes: Route<ApiCtx>[] = [
       auth: "either",
       admin: { owner: true },
       handle: inviteExternalUser,
+    },
+    {
+      method: "PUT",
+      path: "/v1/admin/external-users/:email/access",
+      auth: "either",
+      admin: { owner: true },
+      handle: updateExternalUserAccess,
     },
     {
       method: "DELETE",

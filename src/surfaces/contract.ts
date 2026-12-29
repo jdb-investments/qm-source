@@ -38,7 +38,13 @@ export type TurnSurfaceOrigin = {
   outboxOnly?: true;
 } & (
   | { audience: "internal" }
-  | { audience: "external"; access: ExternalAudienceAccess; guests?: true; connectorSource?: ConnectorSource }
+  | {
+      audience: "external";
+      access: ExternalAudienceAccess;
+      guests?: true;
+      managedExternal?: true;
+      connectorSource?: ConnectorSource;
+    }
 );
 
 export type ConnectorSource = { connector: string; account: string; chatId: string; messageId: string };

@@ -358,10 +358,10 @@ export async function verifyActivePortalIdentity(
   forceRefresh = false,
 ): Promise<PortalIdentity | null> {
   if (identity) {
+    const active = (type: string) => type === "internal" || type === "external";
     const verified = ({ p, imp, authenticatedAs }: PortalIdentity) =>
-      identity.classify(p).type === "internal" &&
-      (!authenticatedAs ||
-        (identity.classify(authenticatedAs).type === "internal" && samePerson(authenticatedAs, imp ?? p)));
+      active(identity.classify(p).type) &&
+      (!authenticatedAs || (active(identity.classify(authenticatedAs).type) && samePerson(authenticatedAs, imp ?? p)));
     await identity.refresh(forceRefresh);
     if (!verified(actor) && !forceRefresh && actor.authenticatedAs) await identity.refresh(true);
     if (!verified(actor)) return null;

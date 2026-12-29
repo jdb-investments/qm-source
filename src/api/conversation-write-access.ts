@@ -22,9 +22,10 @@ const NOT_A_MEMBER: WriteAccess = { ok: false, reason: "you're not a member of t
 
 async function rosterAccess(deps: AppDeps, ref: string, actor: Principal): Promise<WriteAccess> {
   const roster = await deps.managedGroups.roster(ref);
-  const memberIds = (roster?.members ?? []).filter((memberId) =>
-    deps.identity.isInternal(deps.identity.classify(memberId)),
-  );
+  const memberIds = (roster?.members ?? []).filter((memberId) => {
+    const classified = deps.identity.classify(memberId);
+    return deps.identity.isInternal(classified) || classified.type === "external";
+  });
   if (!roster || !rosterAdmits(memberIds, actor.id, scopeId("group", ref))) return NOT_A_MEMBER;
   const version = roster.version;
   const audience = await rosterAudience(deps, memberIds, actor);

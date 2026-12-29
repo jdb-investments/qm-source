@@ -1,4 +1,5 @@
-import { isSystemActor, personaSlackAccount } from "../types.ts";
+import { isSystemActor, parseScopeId, personaSlackAccount, type ScopeId } from "../types.ts";
+import { isSharedChatScope } from "../sessions/shared-chat.ts";
 import { AUTOMATION_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
 import { surfaceClient } from "../../plugins/chassis/src/client-surface.ts";
 import { externalSlackRequestAllowed } from "../resolution/external-slack.ts";
@@ -59,6 +60,49 @@ import { APPROVAL_SURFACE } from "../surfaces/approval-cards.ts";
 
 import type { App, AppDeps } from "./app-types.ts";
 import { STALE_LEASE_GRACE_MS } from "./app-types.ts";
+
+function managedWebExternalOrigin(): NonNullable<TurnRequest["surfaceOrigin"]> {
+  return {
+    author: { surface: "web", account: "web" },
+    workspace: "web",
+    audience: "external",
+    access: { companyDomains: [], companyTeamIds: [], serviceCredentials: [] },
+    guests: true,
+    managedExternal: true,
+  };
+}
+
+async function externalTurnRefusal(deps: AppDeps, req: TurnRequest, actor: Principal): Promise<string | undefined> {
+  if (req.surface !== "web") return "external accounts can only interact on the web";
+  if (req.attachments?.length || req.approval || req.ephemeral || req.fireAndForget)
+    return "attachments, approvals and temporary chats aren't available for external accounts";
+  if (req.conversation.kind === "dm") return "external accounts can't use personal conversations or DMs";
+  const scope = conversationScope(req.conversation, actor.id);
+  const parsed = parseScopeId(scope);
+  if ((parsed.kind !== "channel" && parsed.kind !== "group") || !deps.identity.externalCanAccessScope(actor.id, scope))
+    return "that conversation isn't available to your external account";
+  if (parsed.kind === "group" && isSharedChatScope(scope)) {
+    const member = await deps.managedGroups
+      .membership(parsed.ref, actor.id)
+      .catch(swallowAs("external: roster", undefined));
+    if (member !== true) return "that conversation isn't available to your external account";
+  }
+  const session = await deps.sessions.getByThread(req.conversation.threadRef);
+  let personaId = req.personaId ?? session?.personaId ?? null;
+  if (!personaId && deps.personas) {
+    const pinned = await deps.personas
+      .pinnedIn([scope as ScopeId])
+      .catch(swallowAs("external: pinned bots", new Map()));
+    personaId = pinned.get(scope) ?? null;
+  }
+  if (personaId) {
+    const role = deps.personas ? await deps.personas.role(actor.id, personaId, scope) : null;
+    if (!role) return "that bot isn't shared with your external account";
+  } else if (!deps.identity.externalDefaultBotAllowed(actor.id)) {
+    return "the default bot isn't enabled for your external account";
+  }
+  return undefined;
+}
 
 const PARTICIPANT_REHYDRATE_TIMEOUT_MS = 5_000;
 import type { AppHelpers } from "./app-helpers.ts";
@@ -312,16 +356,24 @@ export function createTurnMethods(
           reason:
             "I can't run this: a sign-in in this principal link is marked as a bot or app, and a bot can't act as a person. An org admin can delete the link (docs/principal-links.md).",
         };
-      if (!deps.identity.isInternal(actor)) {
+      const actorIsExternal = actor.type === "external";
+      if (!deps.identity.isInternal(actor) && !actorIsExternal) {
         return {
           status: "refused",
           refusalKind: "internal_only",
           reason: "internal-only: non-internal principals cannot interact",
         };
       }
+      if (actorIsExternal) {
+        const refusal = await externalTurnRefusal(deps, req, actor);
+        if (refusal) return { status: "refused", refusalKind: "external_access", reason: refusal };
+        req = { ...req, surfaceOrigin: managedWebExternalOrigin() };
+      }
       const access = await conversationWriteAccess(deps, h, req, actor, Boolean(replay));
       if (!access.ok) return { status: "refused", reason: access.reason };
       const roster = access.roster;
+      if (!req.surfaceOrigin && req.surface === "web" && roster?.audience.some((p) => p.type === "external"))
+        req = { ...req, surfaceOrigin: managedWebExternalOrigin() };
       const conversationRef = req.conversation.channelRef;
       let sessionParticipantIds = roster ? [...roster.memberIds] : undefined;
 

@@ -1,10 +1,10 @@
-import type { ActorAssertion, Principal } from "../types.ts";
 import { createKeyedQueue, createTtlRefresh } from "../util/async.ts";
 import type { DurableMap } from "../persistence/durable-map.ts";
 import { perTenant } from "../tenants/cache.ts";
 import { currentTenant } from "../tenants/context.ts";
 import { canonicalPerson, foldPrincipalId, personIds, personKey } from "../directory/person.ts";
 import { externalMemberActive, type ExternalMember } from "./external-members.ts";
+import { canonicalScopeId, parseScopeId, type ActorAssertion, type Principal, type ScopeId } from "../types.ts";
 
 interface IdentityProvider {
   resolve(actor: ActorAssertion): Principal;
@@ -26,6 +26,9 @@ interface DirectorySyncOutcome {
 
 export interface IdentityService extends IdentityProvider {
   isInternal(p: Principal): boolean;
+  isExternal(p: Principal): boolean;
+  externalCanAccessScope(principalId: string, scope: ScopeId): boolean;
+  externalDefaultBotAllowed(principalId: string): boolean;
   audienceIsAllInternal(audience: Principal[]): boolean;
   deactivate(externalId: string, source?: DeactivationSource): Promise<void>;
   deactivationSource(externalId: string): DeactivationSource | undefined;
@@ -98,8 +101,16 @@ export function createIdentityService(
       record?.source === "manual" ||
       (record?.source === "directory-sync" && !vouchedByHost && !keptByDirectorySync(key)) ||
       (external !== undefined && !externalMemberActive(external));
-    const type: Principal["type"] = inactive || isExternalGuest ? "guest" : "internal";
+    const externalActive = external?.kind === "external" && externalMemberActive(external);
+    let type: Principal["type"] = "internal";
+    if (inactive || isExternalGuest) type = "guest";
+    else if (externalActive) type = "external";
     return { id, type };
+  }
+
+  function activeExternal(principalId: string): ExternalMember | undefined {
+    const external = roster().externals.get(personKey(principalId));
+    return external?.kind === "external" && externalMemberActive(external) ? external : undefined;
   }
 
   async function deactivateNow(externalId: string, source: DeactivationSource): Promise<void> {
@@ -172,6 +183,20 @@ export function createIdentityService(
     },
     isInternal(p: Principal): boolean {
       return p.type === "internal";
+    },
+    isExternal(p: Principal): boolean {
+      return p.type === "external";
+    },
+    externalCanAccessScope(principalId: string, scope: ScopeId): boolean {
+      const external = activeExternal(principalId);
+      if (!external) return false;
+      const canonical = canonicalScopeId(scope);
+      const { kind } = parseScopeId(canonical);
+      if (kind !== "channel" && kind !== "group") return false;
+      return external.conversations?.includes(canonical) === true;
+    },
+    externalDefaultBotAllowed(principalId: string): boolean {
+      return activeExternal(principalId)?.defaultBot === true;
     },
     audienceIsAllInternal(audience: Principal[]): boolean {
       return audience.length > 0 && audience.every((p) => p.type === "internal");

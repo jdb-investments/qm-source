@@ -335,6 +335,13 @@ async function gate(
       }
     }
     if (actor) actor = await verifyActivePortalIdentity(actor, deps.identity);
+    if (actor && deps.identity.classify(actor.p).type === "external" && !externalRouteAllowed(method, pathname)) {
+      sendJson(res, 403, {
+        error: "forbidden",
+        message: "external accounts may only use permitted shared conversations and bots",
+      });
+      return null;
+    }
     if (!isPublicRoute && (requirePortalIdentity || browser)) {
       const webTurn =
         method === "POST" &&
@@ -389,6 +396,15 @@ async function gate(
         }
       : undefined;
   return { body, capability, actor, ...(recheckBrowserSession ? { recheckBrowserSession } : {}) };
+}
+
+function externalRouteAllowed(method: string, pathname: string): boolean {
+  if (method === "GET" && (pathname === "/v1/web/me" || pathname === "/v1/contexts" || pathname === "/v1/sessions"))
+    return true;
+  if (method === "POST" && (pathname === "/v1/sessions" || pathname === "/v1/web/turn")) return true;
+  if (method === "GET" && /^\/v1\/sessions\/[^/]+$/.test(pathname)) return true;
+  if (method === "PUT" && /^\/v1\/sessions\/[^/]+\/persona$/.test(pathname)) return true;
+  return false;
 }
 
 function assertedActorValues(field: string, url: URL, body: unknown): unknown[] {

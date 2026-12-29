@@ -41,6 +41,8 @@ export interface ScopeMembershipDeps {
   };
   identity?: {
     classify(externalId: string, isExternalGuest?: boolean): { type?: string; teamIds?: readonly string[] };
+    isExternal?(p: { type?: string }): boolean;
+    externalCanAccessScope?(principalId: string, scope: ScopeId): boolean;
   };
   teams?: {
     memberTeams(tenant: Tenant, principalId: string, teamIds: readonly string[]): Promise<ReadonlySet<string>>;
@@ -74,6 +76,24 @@ async function teamMember(deps: ScopeMembershipDeps, principalId: string, teamId
 function notDeactivated(deps: Pick<ScopeMembershipDeps, "identity">, principalId: string): boolean {
   const type = deps.identity?.classify(principalId).type;
   return type === undefined || type === "internal";
+}
+
+function isExternal(deps: Pick<ScopeMembershipDeps, "identity">, principalId: string): boolean {
+  const classified = deps.identity?.classify(principalId);
+  return classified?.type === "external";
+}
+
+function activeParticipant(deps: Pick<ScopeMembershipDeps, "identity">, principalId: string): boolean {
+  const type = deps.identity?.classify(principalId).type;
+  return type === undefined || type === "internal" || type === "external";
+}
+
+function externalScopeAllowed(
+  deps: Pick<ScopeMembershipDeps, "identity">,
+  principalId: string,
+  scope: ScopeId,
+): boolean {
+  return deps.identity?.externalCanAccessScope?.(principalId, scope) === true;
 }
 
 function internalPrincipal(
@@ -152,7 +172,18 @@ async function currentSharedScopeMember(
   ref: string,
   principalId: string,
 ): Promise<boolean> {
-  if (actsAsScope(principalId, scopeId(kind, ref))) return true;
+  const scope = scopeId(kind, ref);
+  if (actsAsScope(principalId, scope)) return true;
+  if (isExternal(deps, principalId)) {
+    if (!externalScopeAllowed(deps, principalId, scope)) return false;
+    if (kind === "group" && deps.managedGroups?.recognizes(ref))
+      return (
+        (await deps.managedGroups
+          .membership(ref, principalId)
+          .catch(swallowAs("scope membership: managed group", false))) === true
+      );
+    return true;
+  }
   if (!notDeactivated(deps, principalId)) return false;
   const member = await deps.directory?.get?.(principalId).catch(swallowAs("scope membership: directory lookup", null));
   const ids = [...new Set([principalId, member?.principalId, member?.slackId].filter((id): id is string => !!id))];
@@ -175,7 +206,18 @@ async function sharedScopeMembership(
   ref: string,
   principalId: string,
 ): Promise<boolean | undefined> {
-  if (actsAsScope(principalId, scopeId(kind, ref))) return true;
+  const scope = scopeId(kind, ref);
+  if (actsAsScope(principalId, scope)) return true;
+  if (isExternal(deps, principalId)) {
+    if (!externalScopeAllowed(deps, principalId, scope)) return false;
+    if (kind === "group" && deps.managedGroups?.recognizes(ref))
+      return (
+        (await deps.managedGroups
+          .membership(ref, principalId)
+          .catch(swallowAs("scope membership: managed group", false))) === true
+      );
+    return true;
+  }
   if (!notDeactivated(deps, principalId)) return false;
   if (kind === "group" && deps.managedGroups?.recognizes(ref))
     return (
@@ -286,8 +328,8 @@ export function createCanReadScope(deps: ScopeMembershipDeps): CanReadScope {
     if (!principalId) return false;
     const { kind, ref } = parseScopeId(targetScope);
     if (kind === "org") return deps.identity?.classify(principalId).type === "internal";
-    if (kind === "personal") return samePerson(ref, principalId);
-    if (kind === "team") return teamMember(deps, principalId, ref);
+    if (kind === "personal") return !isExternal(deps, principalId) && samePerson(ref, principalId);
+    if (kind === "team") return !isExternal(deps, principalId) && teamMember(deps, principalId, ref);
     if (kind === "persona") return personaRoleAtLeast(deps, principalId, ref, "read");
     if (kind === "group") return memberOfSharedScope(deps, kind, ref, principalId, targetScope);
     if (kind === "channel") {
@@ -300,8 +342,9 @@ export function createCanReadScope(deps: ScopeMembershipDeps): CanReadScope {
 
 export function createCanWriteScope(deps: ScopeMembershipDeps) {
   return async function canWriteScope(principalId: string, targetScope: ScopeId): Promise<boolean> {
-    if (!principalId || !notDeactivated(deps, principalId)) return false;
+    if (!principalId || !activeParticipant(deps, principalId)) return false;
     const { kind, ref } = parseScopeId(targetScope);
+    if (isExternal(deps, principalId) && (kind === "org" || kind === "personal" || kind === "team")) return false;
     if (kind === "org") return true;
     if (kind === "personal") return samePerson(ref, principalId);
     if (kind === "team") return teamMember(deps, principalId, ref);
@@ -337,7 +380,7 @@ export function createMembershipControlsScope(deps: ScopeMembershipDeps) {
 
 export function createCanManageScope(deps: ScopeMembershipDeps): CanManageScope {
   return async function canManageScope(principalId: string, scope: ScopeId): Promise<boolean> {
-    if (!principalId || !notDeactivated(deps, principalId)) return false;
+    if (!principalId || !activeParticipant(deps, principalId) || isExternal(deps, principalId)) return false;
     const { kind, ref } = parseScopeId(scope);
     if (kind === "personal") return samePerson(ref, principalId);
     if (kind === "persona") return personaRoleAtLeast(deps, principalId, ref, "write");
@@ -355,7 +398,7 @@ export function createManagesArtifactHome(
   canManageScope: CanManageScope,
 ): ManagesArtifactHome {
   return async function managesArtifactHome(homeScopeId, createdBy, principalId): Promise<boolean> {
-    if (!principalId || !notDeactivated(deps, principalId)) return false;
+    if (!principalId || !notDeactivated(deps, principalId) || isExternal(deps, principalId)) return false;
     if (await canManageScope(principalId, homeScopeId)) return true;
     const { kind, ref } = parseScopeId(homeScopeId);
     if (kind === "team") return teamMember(deps, principalId, ref);

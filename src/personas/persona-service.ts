@@ -158,6 +158,7 @@ function validateAccessEntries(
   access: unknown,
   isActive: (principalId: string) => boolean,
   defaultOwner?: ScopeId,
+  isExternal?: (principalId: string) => boolean,
 ): { ok: true; entries: PersonaAccessEntry[] } | { ok: false; message: string } {
   if (!Array.isArray(access)) return { ok: false, message: "access must be an array" };
   const entries: PersonaAccessEntry[] = [];
@@ -175,6 +176,8 @@ function validateAccessEntries(
       return { ok: false, message: "role must be owner, write or read" };
     if (isSharedScope(target) && e.role !== "read")
       return { ok: false, message: "a channel or group can only be given read access" };
+    if (parsed.kind === "personal" && isExternal?.(parsed.ref) && e.role !== "read")
+      return { ok: false, message: "an external user can only be given read access" };
     if (e.pinned !== undefined && typeof e.pinned !== "boolean")
       return { ok: false, message: "pinned must be a boolean" };
     if (e.pinned && !isSharedScope(target)) return { ok: false, message: "only a channel or group can be pinned" };
@@ -219,6 +222,8 @@ export function createPersonaService(deps: {
   teams?: Pick<TeamStore, "forTurn">;
   sessions: Pick<SessionStore, "setPersona" | "setRuntime">;
   isActive: (principalId: string) => boolean;
+  isExternal?: (principalId: string) => boolean;
+  externalCanAccessScope?: (principalId: string, scope: ScopeId) => boolean;
   memberOf: (principalId: string, scopes: readonly ScopeId[]) => Promise<readonly ScopeId[]>;
   keychain?: Pick<Keychain, "grantsForScope" | "createGrant" | "revokeGrant">;
   config?: Pick<ScopedConfigStore, "getRuntimeSelectionDurable" | "getBrandingDurable">;
@@ -238,11 +243,25 @@ export function createPersonaService(deps: {
     id?: string,
     onlyScopes?: readonly ScopeId[],
   ): Promise<ScopeId[]> {
-    const activePerson = Boolean(principalId.trim()) && !isSystemActor(principalId) && deps.isActive(principalId);
+    const external =
+      Boolean(principalId.trim()) && !isSystemActor(principalId) && deps.isExternal?.(principalId) === true;
+    const activePerson =
+      Boolean(principalId.trim()) && !isSystemActor(principalId) && !external && deps.isActive(principalId);
     const bot = ownPersonaId(principalId);
     const botScope = bot && personaScope(bot);
+    const sharedAllows = (scope: ScopeId | undefined) =>
+      !!scope && isSharedScope(scope) && (!external || deps.externalCanAccessScope?.(principalId, scope) === true);
     if (onlyScopes)
-      return onlyScopes.filter((s) => s === botScope || isSharedScope(s) || (s === deps.orgScope && activePerson));
+      return onlyScopes.filter((s) => s === botScope || sharedAllows(s) || (s === deps.orgScope && activePerson));
+    if (external) {
+      const shared = (await store.sharedGrantees(tenant, id)).filter((scope) => sharedAllows(scope));
+      return [
+        ...(botScope ? [botScope] : []),
+        ...personIds(principalId).map((id) => scopeId("personal", id)),
+        ...shared,
+        ...(sharedAllows(contextScope) ? [contextScope!] : []),
+      ];
+    }
     const teams = activePerson ? ((await deps.teams?.forTurn(tenant, "", [principalId])) ?? []) : [];
     return [
       ...(botScope ? [botScope] : []),
@@ -337,7 +356,7 @@ export function createPersonaService(deps: {
     if (typeof fields === "string") return { status: "invalid", message: fields };
     const creatorScope = scopeId("personal", principalId);
     const rawAccess = (input as Record<string, unknown>).access;
-    const checked = validateAccessEntries(rawAccess ?? [], deps.isActive, creatorScope);
+    const checked = validateAccessEntries(rawAccess ?? [], deps.isActive, creatorScope, deps.isExternal);
     if (!checked.ok) return { status: "invalid", message: checked.message };
     return {
       status: "ok",
@@ -378,7 +397,7 @@ export function createPersonaService(deps: {
         onlyScopes,
       );
     },
-    validateAccess: (access) => validateAccessEntries(access, deps.isActive),
+    validateAccess: (access) => validateAccessEntries(access, deps.isActive, undefined, deps.isExternal),
     validateCreate,
     async create(principalId, input) {
       const checked = await validateCreate(principalId, input);
@@ -470,7 +489,7 @@ export function createPersonaService(deps: {
     },
     setAccess(principalId, id, access) {
       return guarded<PersonaAccess[]>(principalId, id, "owner", async () => {
-        const checked = validateAccessEntries(access, deps.isActive);
+        const checked = validateAccessEntries(access, deps.isActive, undefined, deps.isExternal);
         if (!checked.ok) return { status: "invalid", message: checked.message };
         try {
           await store.replaceAccess(id, checked.entries, principalId);

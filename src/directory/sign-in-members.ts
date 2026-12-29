@@ -26,7 +26,11 @@ export async function signInMembers(src: SignInMemberSources): Promise<Directory
     ...(src.emailAuthMembers ?? []),
     ...externals
       .filter((member) => externalMemberActive(member))
-      .map((member) => ({ principalId: member.email, displayName: member.email, type: "internal" as const })),
+      .map((member) => ({
+        principalId: member.email,
+        displayName: member.email,
+        type: member.kind === "external" ? ("external" as const) : ("internal" as const),
+      })),
     ...participants
       .filter((principalId) => src.identity.classify(principalId).type === "internal")
       .map((principalId) => ({

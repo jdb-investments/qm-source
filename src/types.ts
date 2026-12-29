@@ -6,9 +6,9 @@ import type { SessionOrigin } from "./sessions/session-store.ts";
 import type { Icon } from "./util/icon.ts";
 import { knownUserId, personUserId, userPerson } from "./directory/person-refs.ts";
 
-export type PrincipalType = "internal" | "guest";
+export type PrincipalType = "internal" | "guest" | "external";
 
-export const PRINCIPAL_TYPES = ["internal", "guest"] as const satisfies readonly PrincipalType[];
+export const PRINCIPAL_TYPES = ["internal", "guest", "external"] as const satisfies readonly PrincipalType[];
 
 export function isPrincipalType(value: unknown): value is PrincipalType {
   return typeof value === "string" && (PRINCIPAL_TYPES as readonly string[]).includes(value);
@@ -661,6 +661,7 @@ export interface TurnResult {
     | "internal_only"
     | "linked_bot"
     | "persona_access"
+    | "external_access"
     | "project_version_changed";
   setupCard?: "model_connect";
   errorCode?: string;

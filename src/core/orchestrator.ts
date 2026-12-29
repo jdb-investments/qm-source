@@ -29,7 +29,7 @@ import {
   tracePhase,
   type DispatchTrace,
 } from "../../plugins/chassis/src/error-reporting.ts";
-import { externalTools, GUEST_CHAT_DENIAL } from "./orchestrator/external-tools.ts";
+import { externalTools, GUEST_CHAT_DENIAL, MANAGED_EXTERNAL_DENIAL } from "./orchestrator/external-tools.ts";
 import type { MemoryProviderOutcome } from "../memory/memory-service.ts";
 import { memoryRecallQuery } from "../memory/semantic-recall.ts";
 import {
@@ -545,7 +545,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
         return { status: "refused", reason: "Slack workspace access changed; start a fresh request in Slack." };
       const surfaceOrigin = input.surfaceOrigin;
       const external = surfaceOrigin?.audience === "external";
-      if (external && input.swarm) return { status: "refused", reason: "External Slack cannot delegate to a swarm." };
+      const managedExternal = external && surfaceOrigin?.managedExternal === true;
+      if (external && input.swarm)
+        return { status: "refused", reason: "External conversations cannot delegate to a swarm." };
       const externalServices = new Set(external ? surfaceOrigin.access.serviceCredentials : []);
       const serviceAllowed = (slug: string): boolean =>
         !external ||
@@ -586,7 +588,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const coreReceivedAt = Date.now();
       const turnTimezone = isValidCapabilityTimezone(input.timezone) ? input.timezone : undefined;
 
-      if (!deps.identity.isInternal(actor)) {
+      if (!deps.identity.isInternal(actor) && !(actor.type === "external" && managedExternal)) {
         return {
           status: "refused",
           refusalKind: "internal_only",
@@ -784,7 +786,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       };
       const thread = threadPersona(storedSession, input.surface === "slack" ? input.surfaceOrigin : undefined);
       const personaRead =
-        external || !deps.personas
+        (external && !managedExternal) || !deps.personas
           ? Promise.resolve(null)
           : deps.personas.forTurn(
               input.personaId ?? thread.kept,
@@ -1041,7 +1043,7 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           ? undefined
           : (await turnDecisions()).find((r) => r.persona);
       const { turn: personaTurn, note: personaNote } =
-        external || !deps.personas
+        (external && !managedExternal) || !deps.personas
           ? { turn: null }
           : await routedPersonaTurn(
               deps.personas,
@@ -1229,7 +1231,10 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
       const personaBlock = persona ? personaPrompt(persona, memoryAccess?.write === persona.scope) : "";
       const basePrompt = [resolution.systemPrompt, personaBlock].filter(Boolean).join("\n\n");
       let systemPrompt = `${basePrompt}\n\n${sharedCore}`;
-      if (external && surfaceOrigin.guests)
+      if (managedExternal)
+        systemPrompt +=
+          "\n\nThis is an external shared conversation. Answer only from this conversation and the tools explicitly available for it. Personal memory, files, keychains, connected apps, organization data and administrative tools are unavailable. If a request needs them, say briefly that it can't be done here; never suggest a private chat or hand-off.";
+      else if (external && surfaceOrigin.guests)
         systemPrompt +=
           "\n\nThis group chat includes guests from outside your organization. Answer and run code here only with what is in this chat, your own computer and any connector tools this turn provides, whose results are scoped for everyone here. Personal memory, files, keychains, other connected apps and administrative tools are unavailable, and nothing else private may be shared here. When a request needs them, say briefly that you can't do that with guests present and suggest the requester ask you in a private chat.";
       else if (external)
@@ -2217,7 +2222,9 @@ export function createOrchestrator(deps: OrchestratorDeps): Orchestrator {
           baseTools.editSideChatSource = (oldText, newText) =>
             editSideChatSource(sideChatDeps, storedSession.id, actor.id, oldText, newText);
         }
-        const externalDenial = external && surfaceOrigin.guests ? GUEST_CHAT_DENIAL : undefined;
+        let externalDenial: string | undefined;
+        if (managedExternal) externalDenial = MANAGED_EXTERNAL_DENIAL;
+        else if (external && surfaceOrigin.guests) externalDenial = GUEST_CHAT_DENIAL;
         const tools = external ? externalTools(baseTools, accessResource, externalDenial, connectorTurn) : baseTools;
         if (input.shutdown?.aborted)
           return { status: "queued", sessionId: session.id, ...(input.runId ? { runId: input.runId } : {}) };

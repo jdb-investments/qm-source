@@ -9,7 +9,8 @@ import { LIVE_EDIT_PUBLISH_DELAY_MS } from "../../deploy/live-edits.ts";
 const FAILURE_HEADER_LINES = 5;
 import { isSubagentThreadRef } from "../../sessions/session-syscalls.ts";
 import { isSharedChat } from "../../sessions/shared-chat.ts";
-import type { TurnRequest } from "../../types.ts";
+import type { ScopeId, TurnRequest } from "../../types.ts";
+import { canonicalScopeId, parseScopeId } from "../../types.ts";
 import { desktopInstallationOfTurn } from "../../surfaces/desktop-calls.ts";
 import { cleanDisplayName } from "../../identity/user-store.ts";
 import type { Meeting } from "../../sessions/session-meetings.ts";
@@ -256,6 +257,37 @@ async function webTurn(ctx: ApiCtx): Promise<void> {
   const proactiveOpener = p.proactiveOpener === true;
   if (!text.trim() && attachments.length === 0 && !approval && !proactiveOpener)
     return sendJson(ctx.res, 400, { error: "empty message" });
+  const externalActor = ctx.deps.identity.classify(user).type === "external";
+  if (externalActor) {
+    if (
+      linkedRef ||
+      attachments.length ||
+      approval ||
+      proactiveOpener ||
+      p.ephemeral === true ||
+      p.fireAndForget === true
+    )
+      return sendJson(ctx.res, 403, {
+        error: "forbidden",
+        message: "attachments, approvals and temporary chats aren't available for external accounts",
+      });
+    const requestedScope = typeof p.scopeId === "string" ? canonicalScopeId(p.scopeId as ScopeId) : "";
+    const parsedScope = parseScopeId(requestedScope);
+    if (
+      !requestedScope ||
+      (parsedScope.kind !== "channel" && parsedScope.kind !== "group") ||
+      !ctx.deps.identity.externalCanAccessScope(user, requestedScope)
+    )
+      return sendJson(ctx.res, 403, {
+        error: "forbidden_scope",
+        message: "that conversation isn't available to your external account",
+      });
+    if (typeof p.threadRef !== "string" || !p.threadRef || !webThreadRef(p.threadRef))
+      return sendJson(ctx.res, 403, {
+        error: "forbidden_scope",
+        message: "open an external conversation before sending a message",
+      });
+  }
   const timezone = trimmed(p.timezone, 64);
   const modelOptions = {
     ...(typeof p.model === "string" && p.model ? { model: p.model } : {}),

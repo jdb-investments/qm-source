@@ -132,12 +132,37 @@ export const adminOperations = {
   keychain: operation("Read keychain metadata (never secrets).", "GET", "/keychain", {
     principal: optionalString,
   }),
-  invite_external: operation("Invite an external member for a stated expiry.", "POST", "/external-users", {
-    value: Type.Object(
-      { email: string, expiresAt: Type.Union([string, Type.Number()]) },
-      { additionalProperties: false },
-    ),
-  }),
+  invite_external: operation(
+    "Invite an external user for a stated expiry with optional shared scopes and default bot access.",
+    "POST",
+    "/external-users",
+    {
+      value: Type.Object(
+        {
+          email: string,
+          expiresAt: Type.Union([string, Type.Number()]),
+          conversations: Type.Optional(Type.Array(string)),
+          defaultBot: Type.Optional(Type.Boolean()),
+        },
+        { additionalProperties: false },
+      ),
+    },
+  ),
+  update_external_access: operation(
+    "Set an external user's permitted shared scopes and default bot access.",
+    "PUT",
+    "/external-users/:id/access",
+    {
+      id: string,
+      value: Type.Object(
+        {
+          conversations: Type.Optional(Type.Array(string)),
+          defaultBot: Type.Optional(Type.Boolean()),
+        },
+        { additionalProperties: false },
+      ),
+    },
+  ),
   revoke_external: operation("Revoke an external member (id = email).", "DELETE", "/external-users/:id", {
     id: string,
   }),
@@ -252,6 +277,7 @@ export const OWNER_ADMIN_ACTIONS: ReadonlySet<string> = new Set([
   "users",
   "directory",
   "invite_external",
+  "update_external_access",
   "revoke_external",
   "offboard_user",
   "reactivate_user",

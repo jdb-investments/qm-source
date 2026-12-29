@@ -84,8 +84,10 @@ async function admission(ctx: ApiCtx, email: string, listed = false): Promise<Ad
   if (deps.identity.deactivationSource(email) === "manual") return { allowed: false };
   const member = deps.identity.externalMember(email);
   const configured = await signInAdmits(ctx, email, listed);
-  const allowed =
-    deps.identity.classify(email).type === "internal" && (member ? externalMemberActive(member) : configured);
+  const classified = deps.identity.classify(email).type;
+  if (classified === "external" && member?.kind === "external" && externalMemberActive(member))
+    return { allowed: true, expiresAt: member.expiresAt };
+  const allowed = classified === "internal" && (member ? externalMemberActive(member) : configured);
   if (allowed) return { allowed: true, expiresAt: member?.expiresAt };
   const userId = knownUserId(email);
   const grants =
@@ -363,7 +365,7 @@ async function redeemInvitation(ctx: ApiCtx): Promise<void> {
       !member.inviteId ||
       member.inviteId !== inviteId ||
       !externalMemberActive(member) ||
-      deps.identity.classify(email).type !== "internal"
+      !["internal", "external"].includes(deps.identity.classify(email).type)
     )
       return sendJson(res, 403, { error: "invitation_revoked" });
     if (!(await deps.replayDedupe.claim(`invite:${jti}`, exp))) return sendJson(res, 400, { error: "invitation_used" });

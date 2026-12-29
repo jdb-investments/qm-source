@@ -17,6 +17,8 @@ export function externalSlackRequestAllowed(
 ): boolean {
   const ref = request.conversation.channelRef ?? request.conversation.threadRef;
   const origin = request.surfaceOrigin;
+  if (origin?.audience === "external" && origin.managedExternal)
+    return request.surface === "web" && request.conversation.kind !== "dm";
   if (origin?.audience === "external" && origin.guests) return guestRequestAllowed(request);
   if ([ref, request.conversation.threadRef].some(inGuestNamespace)) return false;
   if (origin?.audience === "external") {

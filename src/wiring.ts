@@ -1887,7 +1887,7 @@ export function buildApp(
     advisoryLock,
     member: (principalId) => {
       const principal = identity.classify(principalId);
-      return identity.isInternal(principal) ? principal : null;
+      return identity.isInternal(principal) || principal.type === "external" ? principal : null;
     },
   });
   const managedGroups = sharedChats.directory;
@@ -1900,6 +1900,9 @@ export function buildApp(
     teams,
     sessions,
     isActive: isActiveMember,
+    isExternal: (principalId) =>
+      identity.externalMember(principalId)?.kind === "external" || identity.classify(principalId).type === "external",
+    externalCanAccessScope: (principalId, scope) => identity.externalCanAccessScope(principalId, scope),
     memberOf: currentSharedScopes,
     config: configStore,
     settingModelId: async (scope) => {

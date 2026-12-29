@@ -1343,6 +1343,11 @@ export async function boot(): Promise<void> {
   resetKeychainState();
   resetScopeLabels();
   appState.me = (await r.json()) as Me;
+  if (appState.me.external) {
+    const { mountExternalApp } = await import("./external");
+    mountExternalApp(appState.me);
+    return;
+  }
   void initializeBrowserErrors(appState.me);
   void initializeAnalytics(appState.me, isView(wanted) && canView(wanted) ? wanted : "chats");
   void ensureContexts();

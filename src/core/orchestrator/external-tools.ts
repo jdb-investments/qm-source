@@ -6,6 +6,9 @@ const PRIVATE_CONTINUATION_DENIAL =
 export const GUEST_CHAT_DENIAL =
   "This operation isn't available while guests are in this chat. Tell the requester to ask you in a private chat instead.";
 
+export const MANAGED_EXTERNAL_DENIAL =
+  "This operation isn't available in an external shared conversation. Tell the requester it can't be done here.";
+
 export function externalTools(
   tools: ToolContext,
   authorizeSandbox?: (id: string) => Promise<unknown>,
