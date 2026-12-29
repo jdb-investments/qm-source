@@ -36,6 +36,7 @@ export type TurnSurfaceOrigin = {
   policyNamespace?: string;
   replyThread?: string;
   outboxOnly?: true;
+  connectorSource?: ConnectorSource;
 } & (
   | { audience: "internal" }
   | {
@@ -43,7 +44,6 @@ export type TurnSurfaceOrigin = {
       access: ExternalAudienceAccess;
       guests?: true;
       managedExternal?: true;
-      connectorSource?: ConnectorSource;
     }
 );
 

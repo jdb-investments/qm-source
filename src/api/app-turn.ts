@@ -1,3 +1,4 @@
+import type { ModelAccount } from "../resolution/config-store.ts";
 import { isSystemActor, parseScopeId, personaSlackAccount, type ScopeId } from "../types.ts";
 import { isSharedChatScope } from "../sessions/shared-chat.ts";
 import { AUTOMATION_SESSION_SURFACES } from "../../plugins/chassis/src/session-surfaces.ts";
@@ -323,6 +324,11 @@ export function createTurnMethods(
     return deps.advisoryLock.withLock("session-tree-admission", stop);
   }
   const stopRun = (run: Run, tree: boolean, botRunsOnly = false) => stopThread(run.sessionId, run, tree, botRunsOnly);
+  async function turnAccount(principal: string, chosen: ModelAccount | undefined, person: boolean) {
+    const allowed = chosen && !(person && chosen === "company" && (await deps.config.getIndividualModelAuthDurable()));
+    return allowed ? chosen : await deps.config.getModelAccountDurable(principal);
+  }
+
   const methods: ReturnType<typeof createTurnMethods> = {
     async turn(
       req: TurnRequest,
@@ -354,7 +360,7 @@ export function createTurnMethods(
           status: "refused",
           refusalKind: "linked_bot",
           reason:
-            "I can't run this: a sign-in in this principal link is marked as a bot or app, and a bot can't act as a person. An org admin can delete the link (docs/principal-links.md).",
+            "I can't run this: a sign-in in this principal link is marked as a bot or app, and a bot can't act as a person. An org admin can delete the link.",
         };
       const actorIsExternal = actor.type === "external";
       if (!deps.identity.isInternal(actor) && !actorIsExternal) {
@@ -480,7 +486,7 @@ export function createTurnMethods(
           botActor: req.botActor,
           personaId: req.personaId,
         })
-          ? (req.modelAccount ?? (await deps.config.getModelAccountDurable(actor.id)))
+          ? await turnAccount(actor.id, req.modelAccount, origin.kind === "human")
           : "company";
       const individualAuth = origin.kind === "human" && !sessionTurn && modelAccount !== "company";
       const automated = req.origin?.kind === "automation";
@@ -488,17 +494,28 @@ export function createTurnMethods(
         { surface: req.surface, automated, infrequentCron: req.infrequentCron },
         isSubagentThreadRef(req.conversation.threadRef),
       );
-      const modelRefusal = await turnModelRefusal(deps, req, actor.id, individualAuth, runtimePurpose);
+      const modelRefusal = await turnModelRefusal(
+        deps,
+        req,
+        actor.id,
+        individualAuth ? modelAccount : undefined,
+        runtimePurpose,
+      );
       if (modelRefusal) return { status: "refused", reason: modelRefusal };
 
+      const signedActor = req.actor;
       const rawAudience = req.conversation.audience ?? [req.actor];
       const audience: Principal[] =
         roster?.audience ??
         (await withStoredNames(
           rawAudience.map((a) => {
             const p = deps.identity.classify(a.externalId, a.isExternalGuest);
-            if (p.id === actor.id) return actor;
-            return a.displayName ? { ...p, displayName: a.displayName } : p;
+            if (p.id === actor.id && a.outsiderKey === signedActor.outsiderKey) return actor;
+            return {
+              ...p,
+              ...(a.displayName ? { displayName: a.displayName } : {}),
+              ...(a.outsiderKey ? { outsiderKey: a.outsiderKey } : {}),
+            };
           }),
         ));
       if (!audience.some((p) => p.id === actor.id)) audience.push(actor);
@@ -1098,7 +1115,7 @@ export function createTurnMethods(
           text: signal.text ?? "",
           hasFiles: Boolean(signal.request?.attachments?.length),
           actorId: principal,
-          modelAccount: await deps.config.getModelAccountDurable(principal),
+          modelAccount: await turnAccount(principal, signal.request?.modelAccount, true),
           routed: false,
         },
         liveTurnOf(run),

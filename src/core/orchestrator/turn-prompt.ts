@@ -206,16 +206,17 @@ export function wakeTurnEvent(childWake: boolean, replies: readonly Item[]): str
   );
 }
 
+function internalParticipants(actor: OrchestratorInput["actor"], conversation: OrchestratorInput["conversation"]) {
+  const audienceMembers = conversation.audience.filter((p) => p.type === "internal");
+  return [...(audienceMembers.some((p) => samePerson(p.id, actor.id)) ? [] : [actor]), ...audienceMembers];
+}
+
 export async function conversationRoster(
   actor: OrchestratorInput["actor"],
   conversation: OrchestratorInput["conversation"],
   directory: Pick<DirectoryStore, "getMany">,
 ): Promise<DirectoryMember[]> {
-  const audienceMembers = conversation.audience.filter((p) => p.type === "internal");
-  const participants = [
-    ...(audienceMembers.some((p) => samePerson(p.id, actor.id)) ? [] : [actor]),
-    ...audienceMembers,
-  ];
+  const participants = internalParticipants(actor, conversation);
   const found = [...(await directory.getMany([...new Set(participants.flatMap((p) => rosterIds(p.id)))])).values()];
   const seen = new Set<string>();
   const resolved: DirectoryMember[] = [];
@@ -236,10 +237,10 @@ export async function conversationKeychain(
   scopeId: ScopeId,
   external: boolean,
 ) {
-  const audienceMembers = conversation.audience.filter((p) => p.type === "internal");
-  const members = [...(audienceMembers.some((p) => samePerson(p.id, actor.id)) ? [] : [actor]), ...audienceMembers].map(
-    (p) => ({ id: p.id, ...(p.displayName ? { displayName: p.displayName } : {}) }),
-  );
+  const members = internalParticipants(actor, conversation).map((p) => ({
+    id: p.id,
+    ...(p.displayName ? { displayName: p.displayName } : {}),
+  }));
   const keychain = external ? undefined : deps.keychain;
   const [entriesByOwner, connectorsByOwner, asks] = await Promise.all([
     keychain?.listByOwners(members.map((m) => m.id)) ?? new Map(),
@@ -332,6 +333,7 @@ export async function addConversationBlocks(turn: {
   credentialDescriptions: CredentialCatalog["credentialDescriptions"];
   scopeKeychainGrants: () => Promise<Parameters<typeof renderKeychainManifest>[0]["scopeGrants"]>;
   rosterMembers: DirectoryMember[] | undefined;
+  outsiders: boolean;
   keychain: ConversationKeychain | undefined;
   keychainNames: ReadonlyArray<{ id: string }>;
   screenedCredentials?: ReadonlyMap<string, { service: string; label: string }>;
@@ -348,12 +350,13 @@ export async function addConversationBlocks(turn: {
     credentialDescriptions,
     scopeKeychainGrants,
     rosterMembers,
+    outsiders,
     keychain,
     keychainNames,
     screenedCredentials,
     control,
   } = turn;
-  const rosterBlock = rosterMembers && renderConversationRoster(rosterMembers);
+  const rosterBlock = rosterMembers && renderConversationRoster(rosterMembers, outsiders);
   if (rosterBlock) turnContextBlocks["Who's in this conversation"] = rosterBlock;
   if (!keychain || !(deps.keychain || credentialDescriptions.length)) return { manifestEntries: [] };
   const named = new Set([actor, ...keychainNames].map(({ id }) => personKey(id)));
